@@ -1,4 +1,4 @@
-name = "velvet-driver-api"
+name = "the-velvet-logistics-driver"
 main = "src/index.js"
 compatibility_date = "2025-09-01"
 
