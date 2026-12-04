@@ -5,7 +5,7 @@ compatibility_date = "2025-09-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "velvet-driver"
-database_id = "539e7890-80bd-4583-92ce-c9410b8d951f"
+database_id = "3197b409-a4e8-4f79-a6f1-26a97e246c34"
 
 [vars]
 OWNER_DISCORD_ID = "412908498364661760"
