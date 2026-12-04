@@ -1,0 +1,244 @@
+// Kayıt/onay mantığı. Cloudflare'a bağımlı değildir: db (D1 arayüzü) ve rest (Discord) dışarıdan verilir.
+const enc = new TextEncoder();
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 0/O, 1/I karışmasın
+const CODE_TTL_MIN = 30;
+const PENDING_TTL_DAYS = 14;
+
+export const COMMANDS = [
+  { name: "kayit", type: 1, description: "Velvet Driver programındaki kodla şoför kaydını başlat",
+    options: [{ type: 3, name: "kod", description: "Programda görünen kod (örn. ABCD-2345)", required: true }] },
+  { name: "kanal-ayarla", type: 1, description: "(Sahip) Bu kanalı bir amaç için ayarla",
+    options: [{ type: 3, name: "amac", description: "Kanalın amacı", required: true,
+      choices: [{ name: "Kayıt onayları (#bot-kontrol)", value: "onay" }, { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" }] }] },
+];
+const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id" };
+
+// ---------------------------------------------------------------- küçük yardımcılar
+export async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export function randomToken(bytes = 24) {
+  const a = crypto.getRandomValues(new Uint8Array(bytes));
+  return btoa(String.fromCharCode(...a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function randomCode() {
+  const s = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join("");
+  return `${s.slice(0, 4)}-${s.slice(4)}`;
+}
+export const normUsername = (s) => String(s ?? "").trim().replace(/^@/, "").toLowerCase();
+export const normCode = (s) => String(s ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "").replace(/^(.{4})(.{4})$/, "$1-$2");
+const plusMin = (d, m) => new Date(d.getTime() + m * 60000).toISOString();
+
+async function audit(db, now, actor, action, target, details) {
+  await db.prepare("INSERT INTO audit_log (ts, actor, action, target, details) VALUES (?,?,?,?,?)")
+    .bind(now.toISOString(), String(actor), action, target ?? null, details ? JSON.stringify(details) : null).run();
+}
+const getSetting = async (db, key) => (await db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first())?.value ?? null;
+async function setSetting(db, now, key, value) {
+  await db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
+    .bind(key, value, now.toISOString()).run();
+}
+export async function isApprover(db, env, discordId) {
+  if (String(discordId) === String(env.OWNER_DISCORD_ID)) return true;
+  return !!(await db.prepare("SELECT 1 AS x FROM managers WHERE discord_id=?").bind(String(discordId)).first());
+}
+
+// ---------------------------------------------------------------- 1) Program: kayıt başlat / durum sor
+export function validateRegistration(input) {
+  const full_name = String(input?.full_name ?? "").trim().replace(/\s+/g, " ");
+  const discord_username = normUsername(input?.discord_username);
+  const counter = typeof input?.counter === "string" && input.counter.trim() !== "" ? Number(input.counter) : input?.counter;
+  if (full_name.length < 3 || full_name.length > 60 || !/^[\p{L}][\p{L} .'-]*$/u.test(full_name))
+    return { ok: false, error: "İsim soyisim 3-60 karakter olmalı ve yalnızca harf içermeli." };
+  if (!full_name.includes(" ")) return { ok: false, error: "İsim ve soyismi birlikte yazın." };
+  if (!/^[a-z0-9_.]{2,32}$/.test(discord_username))
+    return { ok: false, error: "Discord kullanıcı adı geçersiz (küçük harf, rakam, _ ve . kullanılabilir)." };
+  if (!Number.isInteger(counter) || counter < 0 || counter > 10_000_000)
+    return { ok: false, error: "Teslimat sayacı 0 ile 10.000.000 arasında bir tam sayı olmalı (koli sayısı değil)." };
+  return { ok: true, value: { full_name, discord_username, counter } };
+}
+
+export async function startRegistration(db, input, now = new Date()) {
+  const v = validateRegistration(input);
+  if (!v.ok) return { ok: false, status: 400, error: v.error };
+  const { full_name, discord_username, counter } = v.value;
+  const recent = await db.prepare("SELECT COUNT(*) AS n FROM registrations WHERE discord_username=? AND created_at>?")
+    .bind(discord_username, plusMin(now, -60)).first();
+  if (recent.n >= 5) return { ok: false, status: 429, error: "Çok fazla deneme yapıldı. Bir saat sonra tekrar deneyin." };
+  const secret = randomToken();
+  const secretHash = await sha256Hex(secret);
+  const expires_at = plusMin(now, CODE_TTL_MIN);
+  for (let i = 0; i < 5; i++) {
+    const code = randomCode();
+    try {
+      const r = await db.prepare("INSERT INTO registrations (code, poll_secret_hash, full_name, discord_username, claimed_counter, status, created_at, expires_at) VALUES (?,?,?,?,?,'awaiting_discord',?,?)")
+        .bind(code, secretHash, full_name, discord_username, counter, now.toISOString(), expires_at).run();
+      return { ok: true, status: 200, body: { registration_id: r.meta.last_row_id, code, poll_secret: secret, expires_at } };
+    } catch (e) { if (!/UNIQUE/i.test(String(e))) throw e; }
+  }
+  return { ok: false, status: 500, error: "Kod üretilemedi, tekrar deneyin." };
+}
+
+export async function registrationStatus(db, id, secret, now = new Date()) {
+  const reg = await db.prepare("SELECT * FROM registrations WHERE id=?").bind(Number(id) || 0).first();
+  if (!reg || !secret || reg.poll_secret_hash !== (await sha256Hex(secret))) return { status: 403, body: { error: "Yetkisiz." } };
+  let st = reg.status;
+  if (st === "awaiting_discord" && reg.expires_at < now.toISOString()) {
+    st = "expired";
+    await db.prepare("UPDATE registrations SET status='expired' WHERE id=? AND status='awaiting_discord'").bind(reg.id).run();
+  }
+  const body = { status: st };
+  if (st === "approved") {
+    const m = await db.prepare("SELECT full_name, counter_baseline FROM members WHERE id=?").bind(reg.member_id).first();
+    body.member = { full_name: m.full_name, counter_baseline: m.counter_baseline };
+    // Cihaz anahtarı yalnızca ilk sorguda, bir kez verilir; veritabanında sadece özeti tutulur.
+    const upd = await db.prepare("UPDATE registrations SET device_issued=1 WHERE id=? AND device_issued=0").bind(reg.id).run();
+    if (upd.meta.changes === 1) {
+      const token = randomToken(32);
+      await db.prepare("INSERT INTO devices (member_id, token_hash, created_at) VALUES (?,?,?)")
+        .bind(reg.member_id, await sha256Hex(token), now.toISOString()).run();
+      body.device_token = token;
+    }
+  }
+  return { status: 200, body };
+}
+
+// ---------------------------------------------------------------- 2) Discord: /kayit ve onay düğmeleri
+async function claimRegistration(db, code, user, now) {
+  const reg = await db.prepare("SELECT * FROM registrations WHERE code=?").bind(code).first();
+  if (!reg) return { ok: false, error: "Bu kod bulunamadı. Programdaki kodu kontrol edin." };
+  if (reg.status !== "awaiting_discord") return { ok: false, error: "Bu kod daha önce kullanılmış veya süresi dolmuş. Programdan yeni kod alın." };
+  if (reg.expires_at < now.toISOString()) {
+    await db.prepare("UPDATE registrations SET status='expired' WHERE id=?").bind(reg.id).run();
+    return { ok: false, error: "Kodun süresi dolmuş. Programdan yeni kod alın." };
+  }
+  if (normUsername(user.username) !== reg.discord_username)
+    return { ok: false, error: `Programa yazdığınız kullanıcı adı (@${reg.discord_username}) bu Discord hesabıyla (@${normUsername(user.username)}) uyuşmuyor. Programda düzeltip yeni kod alın.` };
+  const upd = await db.prepare("UPDATE registrations SET discord_id=?, discord_display=?, status='pending', expires_at=? WHERE id=? AND status='awaiting_discord'")
+    .bind(String(user.id), user.global_name ?? user.username, plusMin(now, PENDING_TTL_DAYS * 1440), reg.id).run();
+  if (upd.meta.changes !== 1) return { ok: false, error: "Bu kod şu anda başka bir işlemde. Birkaç saniye sonra tekrar deneyin." };
+  return { ok: true, reg: { ...reg, discord_id: String(user.id) } };
+}
+
+export function approvalMessage(reg, decision = null) {
+  const embed = {
+    title: decision ? `Şoför kaydı #${reg.id} — ${decision.state === "approved" ? "Onaylandı" : "Reddedildi"}` : `Yeni şoför kaydı #${reg.id}`,
+    color: decision ? (decision.state === "approved" ? 0x2ecc71 : 0xe74c3c) : 0xf1c40f,
+    fields: [
+      { name: "Ad Soyad", value: reg.full_name, inline: true },
+      { name: "Discord", value: `<@${reg.discord_id}> (@${reg.discord_username})`, inline: true },
+      { name: "Teslimat sayacı (koli değil)", value: String(reg.claimed_counter), inline: true },
+    ],
+    footer: { text: "İstatistikler bu sayaçtan sonraki koşularla başlar." },
+  };
+  if (decision) embed.fields.push({ name: "Karar", value: `<@${decision.by}> • <t:${Math.floor(decision.at.getTime() / 1000)}:f>` });
+  const components = decision ? [] : [{ type: 1, components: [
+    { type: 2, style: 3, label: "Onayla", custom_id: `reg:approve:${reg.id}` },
+    { type: 2, style: 4, label: "Reddet", custom_id: `reg:reject:${reg.id}` },
+  ] }];
+  return { embeds: [embed], components, allowed_mentions: { parse: [] } };
+}
+
+async function findOrCreateMember(db, reg, now) {
+  let m = await db.prepare("SELECT * FROM members WHERE discord_id=?").bind(reg.discord_id).first();
+  if (!m) {
+    const c = (await db.prepare("SELECT * FROM members WHERE discord_id IS NULL AND lower(discord_username)=?").bind(reg.discord_username).all()).results;
+    if (c.length > 1) return { error: "Aynı kullanıcı adıyla birden fazla kadro kaydı var; önce elle düzeltin." };
+    m = c[0] ?? null;
+  }
+  if (m?.status === "archived") return { error: "Bu üye arşivlenmiş; önce arşivden çıkarılmalı." };
+  const iso = now.toISOString();
+  try {
+    if (m) {
+      await db.prepare("UPDATE members SET discord_id=COALESCE(discord_id,?), discord_username=?, status='active', activated_at=COALESCE(activated_at,?), counter_baseline=COALESCE(counter_baseline,?) WHERE id=?")
+        .bind(reg.discord_id, reg.discord_username, iso, reg.claimed_counter, m.id).run();
+      return { member_id: m.id };
+    }
+    const rank = await db.prepare("SELECT id FROM ranks WHERE name='Driver'").first();
+    const r = await db.prepare("INSERT INTO members (full_name, discord_username, discord_id, rank_id, status, counter_baseline, created_at, activated_at) VALUES (?,?,?,?, 'active', ?,?,?)")
+      .bind(reg.full_name, reg.discord_username, reg.discord_id, rank?.id ?? null, reg.claimed_counter, iso, iso).run();
+    return { member_id: r.meta.last_row_id };
+  } catch (e) {
+    if (!/UNIQUE/i.test(String(e))) throw e;
+    const again = await db.prepare("SELECT id FROM members WHERE discord_id=?").bind(reg.discord_id).first();
+    return again ? { member_id: again.id } : { error: "Bu kullanıcı adı veya Discord hesabı başka bir kadro kaydıyla çakışıyor." };
+  }
+}
+
+export async function decideRegistration(db, env, regId, decision, approverId, now = new Date()) {
+  if (!(await isApprover(db, env, approverId))) return { ok: false, error: "Bu işlem için yetkin yok." };
+  const reg = await db.prepare("SELECT * FROM registrations WHERE id=?").bind(Number(regId) || 0).first();
+  if (!reg) return { ok: false, error: "Kayıt bulunamadı." };
+  if (reg.status !== "pending") return { ok: false, error: `Bu kayıt zaten ${reg.status === "approved" ? "onaylanmış" : reg.status === "rejected" ? "reddedilmiş" : "karara bağlanamaz durumda"}.` };
+  let memberId = null;
+  if (decision === "approve") {
+    const r = await findOrCreateMember(db, reg, now);
+    if (r.error) return { ok: false, error: r.error };
+    memberId = r.member_id;
+  }
+  const state = decision === "approve" ? "approved" : "rejected";
+  const upd = await db.prepare("UPDATE registrations SET status=?, member_id=?, decided_by=?, decided_at=? WHERE id=? AND status='pending'")
+    .bind(state, memberId, String(approverId), now.toISOString(), reg.id).run();
+  if (upd.meta.changes !== 1) return { ok: false, error: "Bu kayıt başka biri tarafından karara bağlandı." };
+  await audit(db, now, approverId, `registration_${state}`, `registration:${reg.id}`, { discord_id: reg.discord_id, member_id: memberId });
+  return { ok: true, reg, state };
+}
+
+// ---------------------------------------------------------------- 3) Etkileşim yönlendirici
+const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
+const opt = (it, name) => it.data?.options?.find((o) => o.name === name)?.value;
+
+async function cmdKayit(it, user, ctx) {
+  const { db, rest, now } = ctx;
+  const chan = await getSetting(db, "approval_channel_id");
+  if (!chan) return reply("Onay kanalı henüz ayarlanmamış. Sunucu sahibi yönetim kanalında /kanal-ayarla komutunu çalıştırmalı.");
+  const c = await claimRegistration(db, normCode(opt(it, "kod")), user, now());
+  if (!c.ok) return reply(c.error);
+  try {
+    const posted = await rest("POST", `/channels/${chan}/messages`, approvalMessage(c.reg));
+    await db.prepare("UPDATE registrations SET approval_message_id=? WHERE id=?").bind(posted?.id ?? null, c.reg.id).run();
+  } catch (e) {
+    await db.prepare("UPDATE registrations SET status='awaiting_discord', discord_id=NULL, discord_display=NULL, expires_at=? WHERE id=?")
+      .bind(plusMin(now(), CODE_TTL_MIN), c.reg.id).run();
+    return reply("Kaydın yöneticiye iletilemedi (botun yönetim kanalına mesaj gönderme izni olmalı). Birazdan aynı kodla tekrar dene.");
+  }
+  await audit(db, now(), user.id, "registration_claimed", `registration:${c.reg.id}`, { username: c.reg.discord_username });
+  return reply("Kaydın alındı ✅ Yönetim onayı bekleniyor. Onaylanınca program kendiliğinden devam edecek.");
+}
+
+async function cmdKanal(it, user, ctx) {
+  const { db, env, now } = ctx;
+  if (String(user.id) !== String(env.OWNER_DISCORD_ID)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  const purpose = opt(it, "amac");
+  const key = SETTING_BY_PURPOSE[purpose];
+  if (!key) return reply("Bilinmeyen amaç.");
+  await setSetting(db, now(), key, String(it.channel_id));
+  await audit(db, now(), user.id, "setting_channel", key, { channel_id: it.channel_id });
+  return reply(`Bu kanal "${purpose === "onay" ? "kayıt onayları" : "sevkiyat logları"}" için ayarlandı ✅`);
+}
+
+async function btnRegistration(it, user, ctx, action, id) {
+  if (!["approve", "reject"].includes(action)) return reply("Bilinmeyen işlem.");
+  const at = ctx.now();
+  const res = await decideRegistration(ctx.db, ctx.env, id, action, user.id, at);
+  if (!res.ok) return reply(res.error);
+  return { type: 7, data: approvalMessage(res.reg, { state: res.state, by: user.id, at }) };
+}
+
+export async function handleInteraction(it, ctx) {
+  if (it.type === 1) return { type: 1 };
+  const user = it.member?.user ?? it.user;
+  if (!user) return reply("Bu komut yalnızca sunucuda kullanılabilir.");
+  if (ctx.env.GUILD_ID && it.guild_id !== ctx.env.GUILD_ID) return reply("Bu bot bu sunucuda yetkili değil.");
+  if (it.type === 2) {
+    if (it.data?.name === "kayit") return cmdKayit(it, user, ctx);
+    if (it.data?.name === "kanal-ayarla") return cmdKanal(it, user, ctx);
+    return reply("Bilinmeyen komut.");
+  }
+  if (it.type === 3) {
+    const [ns, action, id] = String(it.data?.custom_id ?? "").split(":");
+    if (ns === "reg") return btnRegistration(it, user, ctx, action, id);
+  }
+  return reply("Desteklenmeyen etkileşim.");
+}
