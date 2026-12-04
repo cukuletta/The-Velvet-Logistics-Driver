@@ -13,4 +13,4 @@ GUILD_ID = "1111638200570613770"
 DISCORD_APPLICATION_ID = "1576949907196088432"
 DISCORD_PUBLIC_KEY = "fec182a7945c34c835bb3a6f9569b6ad46384094bc4a83ea2c39f1bc6fa6d7cf"
 ENABLE_TEST_PAGE = "1"
-# Gizli değerler (DISCORD_BOT_TOKEN, SETUP_KEY) buraya YAZILMAZ; Cloudflare panelinden "Secret" olarak girilir.
+# Gizli değerler (DISCORD_BOT_TOKEN, SETUP_KEY) buraya YAZILMAZ; Cloudflare panelinden "Secret" olarak girilir!
