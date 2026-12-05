@@ -1,6 +1,7 @@
-// Cloudflare Worker giriş noktası: yalnızca yönlendirme; mantık core.js içinde.
+// Cloudflare Worker giriş noktası: yönlendirme.
 import { verifySignature, discordRest } from "./discord.js";
 import { COMMANDS, handleInteraction, startRegistration, registrationStatus } from "./core.js";
+import { deviceConfig, deviceStats, submitDispatch } from "./dispatches.js";
 import { TEST_PAGE } from "./testpage.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
@@ -27,7 +28,10 @@ export async function route(request, env, deps = {}) {
     if (!ok) return new Response("Geçersiz imza", { status: 401 });
     let interaction;
     try { interaction = JSON.parse(body); } catch { return new Response("Bozuk istek", { status: 400 }); }
-    return json(await handleInteraction(interaction, { db, env, rest, now }));
+    const res = await handleInteraction(interaction, { db, env, rest, now });
+    if (res instanceof Response) return res;
+    if (res instanceof FormData) return new Response(res, { status: 200 });
+    return json(res);
   }
 
   if (pathname === "/api/register/start" && request.method === "POST") {
@@ -42,6 +46,21 @@ export async function route(request, env, deps = {}) {
   if (pathname === "/api/register/status" && request.method === "GET") {
     const secret = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
     const r = await registrationStatus(db, url.searchParams.get("id"), secret, now());
+    return json(r.body, r.status);
+  }
+
+  if (pathname === "/api/v1/device/config" && request.method === "GET") {
+    const r = await deviceConfig(db, request, now());
+    return json(r.body, r.status);
+  }
+
+  if (pathname === "/api/v1/device/stats" && request.method === "GET") {
+    const r = await deviceStats(db, request, now());
+    return json(r.body, r.status);
+  }
+
+  if (pathname === "/api/v1/dispatches" && request.method === "POST") {
+    const r = await submitDispatch(db, env, rest, request, now());
     return json(r.body, r.status);
   }
 
