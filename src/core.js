@@ -1,4 +1,6 @@
-// Kayıt/onay mantığı. Cloudflare'a bağımlı değildir: db (D1 arayüzü) ve rest (Discord) dışarıdan verilir.
+// Kayıt/onay mantığı ve etkileşim yönlendirme.
+import { ADMIN_COMMANDS, handleAdminCommand, handleAutocomplete } from "./admin.js";
+
 const enc = new TextEncoder();
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 0/O, 1/I karışmasın
 const CODE_TTL_MIN = 30;
@@ -10,6 +12,7 @@ export const COMMANDS = [
   { name: "kanal-ayarla", type: 1, description: "(Sahip) Bu kanalı bir amaç için ayarla",
     options: [{ type: 3, name: "amac", description: "Kanalın amacı", required: true,
       choices: [{ name: "Kayıt onayları (#bot-kontrol)", value: "onay" }, { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" }] }] },
+  ...ADMIN_COMMANDS,
 ];
 const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id" };
 const regRoleKey = (regId) => `reg_role:${regId}`;
@@ -101,7 +104,6 @@ export async function registrationStatus(db, id, secret, now = new Date()) {
   if (st === "approved") {
     const m = await db.prepare("SELECT full_name, counter_baseline FROM members WHERE id=?").bind(reg.member_id).first();
     body.member = { full_name: m.full_name, counter_baseline: m.counter_baseline };
-    // Cihaz anahtarı yalnızca ilk sorguda, bir kez verilir; veritabanında sadece özeti tutulur.
     const upd = await db.prepare("UPDATE registrations SET device_issued=1 WHERE id=? AND device_issued=0").bind(reg.id).run();
     if (upd.meta.changes === 1) {
       const token = randomToken(32);
@@ -137,7 +139,7 @@ export function approvalMessage(reg, decision = null, selectedRole = null) {
     fields: [
       { name: "Ad Soyad", value: reg.full_name, inline: true },
       { name: "Discord", value: `<@${reg.discord_id}> (@${reg.discord_username})`, inline: true },
-      { name: "Teslimat Sayısı", value: String(reg.claimed_counter), inline: true },
+      { name: "Teslimat sayacı", value: String(reg.claimed_counter), inline: true },
     ],
     footer: { text: "İstatistikler bu sayaçtan sonraki koşularla başlar." },
   };
@@ -226,6 +228,11 @@ export async function decideRegistration(db, env, regId, decision, approverId, n
     if (!assignedRole?.id) {
       return { ok: false, error: "Önce yukarıdaki menüden kişiye verilecek Discord rolünü seç." };
     }
+    const existingMember = await db.prepare("SELECT status FROM members WHERE discord_id=? OR (discord_id IS NULL AND lower(discord_username)=?)")
+      .bind(reg.discord_id, reg.discord_username).first();
+    if (existingMember?.status === "archived") {
+      return { ok: false, error: "Bu üye arşivlenmiş; önce arşivden çıkarılmalı." };
+    }
     if (opts.rest && opts.guildId) {
       try {
         await opts.rest("PUT", `/guilds/${opts.guildId}/members/${reg.discord_id}/roles/${assignedRole.id}`);
@@ -307,11 +314,14 @@ export async function handleInteraction(it, ctx) {
   if (it.type === 1) return { type: 1 };
   const user = it.member?.user ?? it.user;
   if (!user) return reply("Bu komut yalnızca sunucuda kullanılabilir.");
-  if (ctx.env.GUILD_ID && it.guild_id !== ctx.env.GUILD_ID) return reply("Bu bot bu sunucuda yetkili değil.");
+  if (ctx.env.GUILD_ID && it.guild_id !== ctx.env.GUILD_ID) {
+    return it.type === 4 ? { type: 8, data: { choices: [] } } : reply("Bu bot bu sunucuda yetkili değil.");
+  }
+  if (it.type === 4) return handleAutocomplete(it, ctx);
   if (it.type === 2) {
     if (it.data?.name === "kayit") return cmdKayit(it, user, ctx);
     if (it.data?.name === "kanal-ayarla") return cmdKanal(it, user, ctx);
-    return reply("Bilinmeyen komut.");
+    return handleAdminCommand(it, user, ctx);
   }
   if (it.type === 3) {
     const [ns, action, id] = String(it.data?.custom_id ?? "").split(":");
