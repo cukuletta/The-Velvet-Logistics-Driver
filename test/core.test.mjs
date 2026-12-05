@@ -20,6 +20,17 @@ const user = (id, username) => ({ id, username, global_name: username });
 const cmd = (name, options, u, channel_id = "CH1") =>
   ({ type: 2, guild_id: "G1", channel_id, member: { user: u }, data: { name, options } });
 const btn = (custom_id, u) => ({ type: 3, guild_id: "G1", member: { user: u }, data: { custom_id } });
+const roleSelect = (regId, roleId, roleName, u) => ({
+  type: 3,
+  guild_id: "G1",
+  member: { user: u },
+  data: {
+    custom_id: `reg:role:${regId}`,
+    component_type: 6,
+    values: [roleId],
+    resolved: { roles: { [roleId]: { id: roleId, name: roleName } } },
+  },
+});
 const DRIVER = user("222222222222222222", "newdriver");
 
 async function setApprovalChannel(c) {
@@ -30,6 +41,9 @@ async function registerAndClaim(c, u = DRIVER, counter = 1200, name = "Mert Demi
   assert.ok(s.ok, JSON.stringify(s));
   const r = await handleInteraction(cmd("kayit", [{ name: "kod", value: s.body.code.toLowerCase() }], u), c.ctx);
   return { s, r };
+}
+async function pickRole(c, regId, roleId = "ROLE_DRV", roleName = "Driver", u = user(OWNER, "owner")) {
+  return handleInteraction(roleSelect(regId, roleId, roleName, u), c.ctx);
 }
 
 test("imza: geçerli kabul, bozuk/yanlış anahtar/değişmiş gövde reddedilir", async () => {
@@ -71,7 +85,7 @@ test("aynı kullanıcı adıyla saatte en fazla 5 deneme", async () => {
   assert.equal(r.status, 429);
 });
 
-test("tam akış: kod -> /kayit -> onay mesajı -> yetkisiz tıklama -> sahip onayı -> cihaz anahtarı bir kez", async () => {
+test("tam akış: kod -> /kayit -> rol seçmeden onay uyarısı -> rol seçimi -> sahip onayı -> Discord rolü + cihaz anahtarı", async () => {
   const c = makeCtx();
   await setApprovalChannel(c);
   const { s, r } = await registerAndClaim(c);
@@ -80,9 +94,24 @@ test("tam akış: kod -> /kayit -> onay mesajı -> yetkisiz tıklama -> sahip on
   assert.equal(c.calls.length, 1);
   assert.equal(c.calls[0].path, "/channels/CH1/messages");
   const embed = c.calls[0].body.embeds[0];
-  assert.equal(embed.fields.find((f) => f.name.startsWith("Teslimat sayacı")).value, "1200");
-  assert.equal(c.calls[0].body.components[0].components[0].custom_id, `reg:approve:${id}`);
+  const counterField = embed.fields.find((f) => f.name.startsWith("Teslimat sayacı"));
+  assert.match(counterField.name, /\/truckerlevels > üstteki teslimat rakamı/);
+  assert.equal(counterField.value, "1200");
+  assert.equal(c.calls[0].body.components[0].components[0].type, 6);
+  assert.equal(c.calls[0].body.components[0].components[0].custom_id, `reg:role:${id}`);
+  assert.equal(c.calls[0].body.components[1].components[0].custom_id, `reg:approve:${id}`);
   assert.deepEqual(c.calls[0].body.allowed_mentions, { parse: [] });
+
+  const deniedRole = await pickRole(c, id, "ROLE_CHIEF", "Chief Driver", user("999", "rastgele"));
+  assert.match(deniedRole.data.content, /yetki/i);
+
+  const noRole = await handleInteraction(btn(`reg:approve:${id}`, user(OWNER, "owner")), c.ctx);
+  assert.match(noRole.data.content, /rolünü seç/i);
+  assert.equal(c.db.raw.prepare("SELECT status FROM registrations WHERE id=?").get(id).status, "pending");
+
+  const picked = await pickRole(c, id, "ROLE_CHIEF", "Chief Driver", user(OWNER, "owner"));
+  assert.equal(picked.type, 7);
+  assert.equal(picked.data.embeds[0].fields.find((f) => f.name === "Seçilen Discord Rolü").value, "<@&ROLE_CHIEF>");
 
   const denied = await handleInteraction(btn(`reg:approve:${id}`, user("999", "rastgele")), c.ctx);
   assert.match(denied.data.content, /yetki/i);
@@ -91,8 +120,12 @@ test("tam akış: kod -> /kayit -> onay mesajı -> yetkisiz tıklama -> sahip on
   const ok = await handleInteraction(btn(`reg:approve:${id}`, user(OWNER, "owner")), c.ctx);
   assert.equal(ok.type, 7);
   assert.deepEqual(ok.data.components, []);
+  assert.equal(ok.data.embeds[0].fields.find((f) => f.name === "Verilen Rol").value, "<@&ROLE_CHIEF>");
+  assert.equal(c.calls[1].method, "PUT");
+  assert.equal(c.calls[1].path, `/guilds/G1/members/${DRIVER.id}/roles/ROLE_CHIEF`);
+
   const m = c.db.raw.prepare("SELECT m.*, r.name AS rank FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE discord_id=?").get(DRIVER.id);
-  assert.equal(m.status, "active"); assert.equal(m.counter_baseline, 1200); assert.equal(m.rank, "Driver");
+  assert.equal(m.status, "active"); assert.equal(m.counter_baseline, 1200); assert.equal(m.rank, "Chief Driver");
 
   const p1 = await registrationStatus(c.db, id, s.body.poll_secret, NOW);
   assert.equal(p1.body.status, "approved");
@@ -104,21 +137,38 @@ test("tam akış: kod -> /kayit -> onay mesajı -> yetkisiz tıklama -> sahip on
   assert.equal(dev[0].token_hash, await sha256Hex(p1.body.device_token));
 });
 
+test("Discord rol verme hatasında kayıt beklemede kalır", async () => {
+  const c = makeCtx();
+  await setApprovalChannel(c);
+  const { s } = await registerAndClaim(c);
+  const id = s.body.registration_id;
+  await pickRole(c, id, "ROLE_DRV", "Driver", user(OWNER, "o"));
+  c.ctx.rest = async () => { throw new Error("Discord 403: Missing Permissions"); };
+  const res = await handleInteraction(btn(`reg:approve:${id}`, user(OWNER, "o")), c.ctx);
+  assert.match(res.data.content, /Rolleri Yönet/);
+  assert.equal(c.db.raw.prepare("SELECT status FROM registrations WHERE id=?").get(id).status, "pending");
+  assert.equal(c.db.raw.prepare("SELECT COUNT(*) n FROM members WHERE discord_id=?").get(DRIVER.id).n, 0);
+});
+
 test("ikinci onay tıklaması 'zaten' der", async () => {
   const c = makeCtx(); await setApprovalChannel(c);
   const { s } = await registerAndClaim(c);
   const id = s.body.registration_id;
+  await pickRole(c, id, "ROLE_DRV", "Driver", user(OWNER, "o"));
   await handleInteraction(btn(`reg:approve:${id}`, user(OWNER, "o")), c.ctx);
   const again = await handleInteraction(btn(`reg:reject:${id}`, user(OWNER, "o")), c.ctx);
   assert.match(again.data.content, /zaten/);
 });
 
-test("red akışı: üye oluşmaz, cihaz verilmez", async () => {
+test("red akışı: üye oluşmaz, rol verilmez, cihaz verilmez", async () => {
   const c = makeCtx(); await setApprovalChannel(c);
   const { s } = await registerAndClaim(c);
   const id = s.body.registration_id;
+  await pickRole(c, id, "ROLE_DRV", "Driver", user(OWNER, "o"));
+  const callsBefore = c.calls.length;
   const res = await handleInteraction(btn(`reg:reject:${id}`, user(OWNER, "o")), c.ctx);
   assert.equal(res.type, 7);
+  assert.equal(c.calls.length, callsBefore);
   assert.equal(c.db.raw.prepare("SELECT COUNT(*) n FROM members WHERE discord_id=?").get(DRIVER.id).n, 0);
   const p = await registrationStatus(c.db, id, s.body.poll_secret, NOW);
   assert.equal(p.body.status, "rejected"); assert.equal(p.body.device_token, undefined);
@@ -128,6 +178,7 @@ test("yönetici (managers tablosu) onay verebilir", async () => {
   const c = makeCtx(); await setApprovalChannel(c);
   c.db.raw.prepare("INSERT INTO managers (discord_id, added_by, added_at) VALUES ('777', ?, 'x')").run(OWNER);
   const { s } = await registerAndClaim(c);
+  await pickRole(c, s.body.registration_id, "ROLE_DRV", "Driver", user("777", "mudur"));
   const res = await handleInteraction(btn(`reg:approve:${s.body.registration_id}`, user("777", "mudur")), c.ctx);
   assert.equal(res.type, 7);
 });
@@ -190,17 +241,20 @@ test("kadroda önceden kayıtlı üye kullanıcı adıyla eşleşir, çoğaltıl
   assert.equal(c.db.raw.prepare("SELECT COUNT(*) n FROM members").get().n, 15);
   const u = user("333333333333333333", "capclons");
   const { s } = await registerAndClaim(c, u, 1087, "Grace Smith");
+  await pickRole(c, s.body.registration_id, "ROLE_HEAD", "Head Driver", user(OWNER, "o"));
   await handleInteraction(btn(`reg:approve:${s.body.registration_id}`, user(OWNER, "o")), c.ctx);
   assert.equal(c.db.raw.prepare("SELECT COUNT(*) n FROM members").get().n, 15);
-  const m = c.db.raw.prepare("SELECT * FROM members WHERE discord_username='capclons'").get();
-  assert.equal(m.discord_id, u.id); assert.equal(m.status, "active"); assert.equal(m.counter_baseline, 1087);
+  const m = c.db.raw.prepare("SELECT m.*, r.name AS rank FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE discord_username='capclons'").get();
+  assert.equal(m.discord_id, u.id); assert.equal(m.status, "active"); assert.equal(m.counter_baseline, 1087); assert.equal(m.rank, "Head Driver");
 });
 
 test("aktif üye yeni cihazla tekrar kaydolursa üye çoğalmaz, başlangıç sayacı değişmez", async () => {
   const c = makeCtx(); await setApprovalChannel(c);
   const a = await registerAndClaim(c, DRIVER, 1200);
+  await pickRole(c, a.s.body.registration_id, "ROLE_DRV", "Driver", user(OWNER, "o"));
   await handleInteraction(btn(`reg:approve:${a.s.body.registration_id}`, user(OWNER, "o")), c.ctx);
   const b = await registerAndClaim(c, DRIVER, 1500);
+  await pickRole(c, b.s.body.registration_id, "ROLE_DRV", "Driver", user(OWNER, "o"));
   await handleInteraction(btn(`reg:approve:${b.s.body.registration_id}`, user(OWNER, "o")), c.ctx);
   assert.equal(c.db.raw.prepare("SELECT COUNT(*) n FROM members WHERE discord_id=?").get(DRIVER.id).n, 1);
   assert.equal(c.db.raw.prepare("SELECT counter_baseline b FROM members WHERE discord_id=?").get(DRIVER.id).b, 1200);
@@ -210,6 +264,7 @@ test("arşivlenmiş üyenin kaydı onaylanmaz", async () => {
   const c = makeCtx(); await setApprovalChannel(c);
   c.db.raw.prepare("UPDATE members SET status='archived' WHERE discord_username='capclons'").run();
   const { s } = await registerAndClaim(c, user("333", "capclons"), 5, "Grace Smith");
+  await pickRole(c, s.body.registration_id, "ROLE_DRV", "Driver", user(OWNER, "o"));
   const r = await handleInteraction(btn(`reg:approve:${s.body.registration_id}`, user(OWNER, "o")), c.ctx);
   assert.match(r.data.content, /arşiv/i);
 });
