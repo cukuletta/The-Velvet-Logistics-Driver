@@ -12,6 +12,7 @@ export const COMMANDS = [
       choices: [{ name: "Kayıt onayları (#bot-kontrol)", value: "onay" }, { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" }] }] },
 ];
 const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id" };
+const regRoleKey = (regId) => `reg_role:${regId}`;
 
 // ---------------------------------------------------------------- küçük yardımcılar
 export async function sha256Hex(text) {
@@ -39,6 +40,14 @@ async function setSetting(db, now, key, value) {
   await db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
     .bind(key, value, now.toISOString()).run();
 }
+async function getSelectedRole(db, regId) {
+  const raw = await getSetting(db, regRoleKey(regId));
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+async function clearSelectedRole(db, regId) {
+  await db.prepare("DELETE FROM settings WHERE key=?").bind(regRoleKey(regId)).run();
+}
 export async function isApprover(db, env, discordId) {
   if (String(discordId) === String(env.OWNER_DISCORD_ID)) return true;
   return !!(await db.prepare("SELECT 1 AS x FROM managers WHERE discord_id=?").bind(String(discordId)).first());
@@ -55,7 +64,7 @@ export function validateRegistration(input) {
   if (!/^[a-z0-9_.]{2,32}$/.test(discord_username))
     return { ok: false, error: "Discord kullanıcı adı geçersiz (küçük harf, rakam, _ ve . kullanılabilir)." };
   if (!Number.isInteger(counter) || counter < 0 || counter > 10_000_000)
-    return { ok: false, error: "Teslimat sayacı 0 ile 10.000.000 arasında bir tam sayı olmalı (koli sayısı değil)." };
+    return { ok: false, error: "Teslimat sayacı 0 ile 10.000.000 arasında bir tam sayı olmalı (Oyunda /truckerlevels > üstteki teslimat rakamı)." };
   return { ok: true, value: { full_name, discord_username, counter } };
 }
 
@@ -104,7 +113,7 @@ export async function registrationStatus(db, id, secret, now = new Date()) {
   return { status: 200, body };
 }
 
-// ---------------------------------------------------------------- 2) Discord: /kayit ve onay düğmeleri
+// ---------------------------------------------------------------- 2) Discord: /kayit, rol seçimi ve onay düğmeleri
 async function claimRegistration(db, code, user, now) {
   const reg = await db.prepare("SELECT * FROM registrations WHERE code=?").bind(code).first();
   if (!reg) return { ok: false, error: "Bu kod bulunamadı. Programdaki kodu kontrol edin." };
@@ -121,26 +130,50 @@ async function claimRegistration(db, code, user, now) {
   return { ok: true, reg: { ...reg, discord_id: String(user.id) } };
 }
 
-export function approvalMessage(reg, decision = null) {
+export function approvalMessage(reg, decision = null, selectedRole = null) {
   const embed = {
     title: decision ? `Şoför kaydı #${reg.id} — ${decision.state === "approved" ? "Onaylandı" : "Reddedildi"}` : `Yeni şoför kaydı #${reg.id}`,
     color: decision ? (decision.state === "approved" ? 0x2ecc71 : 0xe74c3c) : 0xf1c40f,
     fields: [
       { name: "Ad Soyad", value: reg.full_name, inline: true },
       { name: "Discord", value: `<@${reg.discord_id}> (@${reg.discord_username})`, inline: true },
-      { name: "Teslimat sayacı (koli değil)", value: String(reg.claimed_counter), inline: true },
+      { name: "Teslimat sayacı (Oyunda /truckerlevels > üstteki teslimat rakamı)", value: String(reg.claimed_counter), inline: true },
     ],
     footer: { text: "İstatistikler bu sayaçtan sonraki koşularla başlar." },
   };
-  if (decision) embed.fields.push({ name: "Karar", value: `<@${decision.by}> • <t:${Math.floor(decision.at.getTime() / 1000)}:f>` });
-  const components = decision ? [] : [{ type: 1, components: [
-    { type: 2, style: 3, label: "Onayla", custom_id: `reg:approve:${reg.id}` },
-    { type: 2, style: 4, label: "Reddet", custom_id: `reg:reject:${reg.id}` },
-  ] }];
+  if (!decision && selectedRole?.id) {
+    embed.fields.push({ name: "Seçilen Discord Rolü", value: `<@&${selectedRole.id}>`, inline: true });
+  }
+  if (decision) {
+    if (decision.state === "approved" && decision.role?.id) {
+      embed.fields.push({ name: "Verilen Rol", value: `<@&${decision.role.id}>`, inline: true });
+    }
+    embed.fields.push({ name: "Karar", value: `<@${decision.by}> • <t:${Math.floor(decision.at.getTime() / 1000)}:f>` });
+  }
+  const components = decision ? [] : [
+    {
+      type: 1,
+      components: [{
+        type: 6,
+        custom_id: `reg:role:${reg.id}`,
+        placeholder: "Onayda verilecek Discord rolünü seç...",
+        min_values: 1,
+        max_values: 1,
+        ...(selectedRole?.id ? { default_values: [{ id: String(selectedRole.id), type: "role" }] } : {}),
+      }],
+    },
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 3, label: "Onayla", custom_id: `reg:approve:${reg.id}` },
+        { type: 2, style: 4, label: "Reddet", custom_id: `reg:reject:${reg.id}` },
+      ],
+    },
+  ];
   return { embeds: [embed], components, allowed_mentions: { parse: [] } };
 }
 
-async function findOrCreateMember(db, reg, now) {
+async function findOrCreateMember(db, reg, now, roleName = null) {
   let m = await db.prepare("SELECT * FROM members WHERE discord_id=?").bind(reg.discord_id).first();
   if (!m) {
     const c = (await db.prepare("SELECT * FROM members WHERE discord_id IS NULL AND lower(discord_username)=?").bind(reg.discord_username).all()).results;
@@ -149,15 +182,18 @@ async function findOrCreateMember(db, reg, now) {
   }
   if (m?.status === "archived") return { error: "Bu üye arşivlenmiş; önce arşivden çıkarılmalı." };
   const iso = now.toISOString();
+  const matchedRank = roleName
+    ? await db.prepare("SELECT id FROM ranks WHERE lower(name)=lower(?) AND archived=0").bind(String(roleName).trim()).first()
+    : null;
   try {
     if (m) {
-      await db.prepare("UPDATE members SET discord_id=COALESCE(discord_id,?), discord_username=?, status='active', activated_at=COALESCE(activated_at,?), counter_baseline=COALESCE(counter_baseline,?) WHERE id=?")
-        .bind(reg.discord_id, reg.discord_username, iso, reg.claimed_counter, m.id).run();
+      await db.prepare("UPDATE members SET discord_id=COALESCE(discord_id,?), discord_username=?, rank_id=COALESCE(?, rank_id), status='active', activated_at=COALESCE(activated_at,?), counter_baseline=COALESCE(counter_baseline,?) WHERE id=?")
+        .bind(reg.discord_id, reg.discord_username, matchedRank?.id ?? null, iso, reg.claimed_counter, m.id).run();
       return { member_id: m.id };
     }
-    const rank = await db.prepare("SELECT id FROM ranks WHERE name='Driver'").first();
+    const defaultRank = matchedRank ?? (await db.prepare("SELECT id FROM ranks WHERE name='Driver'").first());
     const r = await db.prepare("INSERT INTO members (full_name, discord_username, discord_id, rank_id, status, counter_baseline, created_at, activated_at) VALUES (?,?,?,?, 'active', ?,?,?)")
-      .bind(reg.full_name, reg.discord_username, reg.discord_id, rank?.id ?? null, reg.claimed_counter, iso, iso).run();
+      .bind(reg.full_name, reg.discord_username, reg.discord_id, defaultRank?.id ?? null, reg.claimed_counter, iso, iso).run();
     return { member_id: r.meta.last_row_id };
   } catch (e) {
     if (!/UNIQUE/i.test(String(e))) throw e;
@@ -166,23 +202,56 @@ async function findOrCreateMember(db, reg, now) {
   }
 }
 
-export async function decideRegistration(db, env, regId, decision, approverId, now = new Date()) {
+export async function selectRegistrationRole(db, env, regId, roleId, roleName, approverId, now = new Date()) {
+  if (!(await isApprover(db, env, approverId))) return { ok: false, error: "Bu işlem için yetkin yok." };
+  const reg = await db.prepare("SELECT * FROM registrations WHERE id=?").bind(Number(regId) || 0).first();
+  if (!reg) return { ok: false, error: "Kayıt bulunamadı." };
+  if (reg.status !== "pending") return { ok: false, error: "Bu kayıt zaten karara bağlanmış." };
+  if (!roleId) return { ok: false, error: "Geçerli bir rol seçilmedi." };
+  const role = { id: String(roleId), name: roleName ?? null };
+  await setSetting(db, now, regRoleKey(reg.id), JSON.stringify(role));
+  return { ok: true, reg, role };
+}
+
+export async function decideRegistration(db, env, regId, decision, approverId, now = new Date(), opts = {}) {
   if (!(await isApprover(db, env, approverId))) return { ok: false, error: "Bu işlem için yetkin yok." };
   const reg = await db.prepare("SELECT * FROM registrations WHERE id=?").bind(Number(regId) || 0).first();
   if (!reg) return { ok: false, error: "Kayıt bulunamadı." };
   if (reg.status !== "pending") return { ok: false, error: `Bu kayıt zaten ${reg.status === "approved" ? "onaylanmış" : reg.status === "rejected" ? "reddedilmiş" : "karara bağlanamaz durumda"}.` };
+
   let memberId = null;
+  let assignedRole = null;
   if (decision === "approve") {
-    const r = await findOrCreateMember(db, reg, now);
+    assignedRole = opts.role ?? (await getSelectedRole(db, reg.id));
+    if (!assignedRole?.id) {
+      return { ok: false, error: "Önce yukarıdaki menüden kişiye verilecek Discord rolünü seç." };
+    }
+    if (opts.rest && opts.guildId) {
+      try {
+        await opts.rest("PUT", `/guilds/${opts.guildId}/members/${reg.discord_id}/roles/${assignedRole.id}`);
+      } catch {
+        return {
+          ok: false,
+          error: "Discord rolü verilemedi! Sunucu Ayarları > Roller kısmında botun 'Rolleri Yönet' izni olduğundan ve bot rolünün seçtiğin rolden DAHA YUKARIDA durduğundan emin ol, sonra tekrar Onayla'ya bas.",
+        };
+      }
+    }
+    const r = await findOrCreateMember(db, reg, now, assignedRole.name);
     if (r.error) return { ok: false, error: r.error };
     memberId = r.member_id;
   }
+
   const state = decision === "approve" ? "approved" : "rejected";
   const upd = await db.prepare("UPDATE registrations SET status=?, member_id=?, decided_by=?, decided_at=? WHERE id=? AND status='pending'")
     .bind(state, memberId, String(approverId), now.toISOString(), reg.id).run();
   if (upd.meta.changes !== 1) return { ok: false, error: "Bu kayıt başka biri tarafından karara bağlandı." };
-  await audit(db, now, approverId, `registration_${state}`, `registration:${reg.id}`, { discord_id: reg.discord_id, member_id: memberId });
-  return { ok: true, reg, state };
+  await clearSelectedRole(db, reg.id);
+  await audit(db, now, approverId, `registration_${state}`, `registration:${reg.id}`, {
+    discord_id: reg.discord_id,
+    member_id: memberId,
+    ...(assignedRole ? { role_id: assignedRole.id, role_name: assignedRole.name } : {}),
+  });
+  return { ok: true, reg, state, role: assignedRole };
 }
 
 // ---------------------------------------------------------------- 3) Etkileşim yönlendirici
@@ -219,11 +288,19 @@ async function cmdKanal(it, user, ctx) {
 }
 
 async function btnRegistration(it, user, ctx, action, id) {
+  if (action === "role") {
+    const roleId = it.data?.values?.[0];
+    const roleName = roleId ? (it.data?.resolved?.roles?.[roleId]?.name ?? null) : null;
+    const res = await selectRegistrationRole(ctx.db, ctx.env, id, roleId, roleName, user.id, ctx.now());
+    if (!res.ok) return reply(res.error);
+    return { type: 7, data: approvalMessage(res.reg, null, res.role) };
+  }
   if (!["approve", "reject"].includes(action)) return reply("Bilinmeyen işlem.");
   const at = ctx.now();
-  const res = await decideRegistration(ctx.db, ctx.env, id, action, user.id, at);
+  const guildId = it.guild_id ?? ctx.env.GUILD_ID;
+  const res = await decideRegistration(ctx.db, ctx.env, id, action, user.id, at, { rest: ctx.rest, guildId });
   if (!res.ok) return reply(res.error);
-  return { type: 7, data: approvalMessage(res.reg, { state: res.state, by: user.id, at }) };
+  return { type: 7, data: approvalMessage(res.reg, { state: res.state, by: user.id, at, role: res.role }) };
 }
 
 export async function handleInteraction(it, ctx) {
