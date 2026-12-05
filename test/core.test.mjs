@@ -95,7 +95,7 @@ test("tam akış: kod -> /kayit -> rol seçmeden onay uyarısı -> rol seçimi -
   assert.equal(c.calls[0].path, "/channels/CH1/messages");
   const embed = c.calls[0].body.embeds[0];
   const counterField = embed.fields.find((f) => f.name.startsWith("Teslimat sayacı"));
-  assert.match(counterField.name, /\/truckerlevels > üstteki teslimat rakamı/);
+  assert.equal(counterField.name, "Teslimat Sayısı");
   assert.equal(counterField.value, "1200");
   assert.equal(c.calls[0].body.components[0].components[0].type, 6);
   assert.equal(c.calls[0].body.components[0].components[0].custom_id, `reg:role:${id}`);
