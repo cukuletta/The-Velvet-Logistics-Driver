@@ -1,0 +1,732 @@
+// Sevkiyat alma API'si, serbest piyasa desteği, #sevkiyat-logları onay/düzenleme ve raporlama.
+const enc = new TextEncoder();
+const TR_OFFSET_MS = 3 * 3600 * 1000; // Europe/Istanbul sabit UTC+3
+
+const PERIOD_CHOICES = [
+  { name: "Haftalık (Bu hafta Pzt-Paz)", value: "haftalik" },
+  { name: "Geçen Hafta (Pzt-Paz)", value: "gecen_hafta" },
+  { name: "Aylık (Bu ay)", value: "aylik" },
+  { name: "Son 30 Gün", value: "son30gun" },
+  { name: "Son 3 Ay", value: "ucay" },
+];
+
+export const DISPATCH_COMMANDS = [
+  {
+    name: "rapor", type: 1, description: "Şoför performans raporunu görüntüle",
+    options: [{ type: 3, name: "donem", description: "Rapor dönemi", required: true, choices: PERIOD_CHOICES }],
+  },
+  {
+    name: "rapor-indir", type: 1, description: "(Yönetim) Excel uyumlu CSV raporu indir",
+    options: [{ type: 3, name: "donem", description: "Rapor dönemi", required: true, choices: PERIOD_CHOICES }],
+  },
+  {
+    name: "sofor", type: 1, description: "Seçilen şoförün performans detayını göster",
+    options: [{ type: 3, name: "sofor", description: "Şoför seç", required: true, autocomplete: true }],
+  },
+  { name: "son-teslimatlar", type: 1, description: "Tüm şoförlerin en son onaylı teslimatını listele" },
+  { name: "veri-durumu", type: 1, description: "(Yönetim) Sevkiyat doğrulama ve veri kapsama özeti" },
+  { name: "teslimat-inceleme", type: 1, description: "(Yönetim) Onay/inceleme bekleyen sevkiyatları listele" },
+];
+
+const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
+const replyEmbed = (embed, ephemeral = true) => ({ type: 4, data: { embeds: [embed], flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
+const opt = (it, name) => it.data?.options?.find((o) => o.name === name)?.value;
+const isOwner = (env, id) => String(id) === String(env.OWNER_DISCORD_ID);
+
+async function isApprover(db, env, id) {
+  if (isOwner(env, id)) return true;
+  return !!(await db.prepare("SELECT 1 AS x FROM managers WHERE discord_id=?").bind(String(id)).first());
+}
+
+async function sha256Hex(text) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function audit(db, now, actor, action, target, details) {
+  await db.prepare("INSERT INTO audit_log (ts, actor, action, target, details) VALUES (?,?,?,?,?)")
+    .bind(now.toISOString(), String(actor), action, target ?? null, details ? JSON.stringify(details) : null).run();
+}
+
+const getSetting = async (db, key) => (await db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first())?.value ?? null;
+
+// ---------------------------------------------------------------- Türkiye saati ve biçimlendirme
+const pad2 = (n) => String(n).padStart(2, "0");
+const toTrDate = (isoOrDate) => new Date((isoOrDate instanceof Date ? isoOrDate.getTime() : Date.parse(isoOrDate)) + TR_OFFSET_MS);
+
+export function formatTrRange(startedIso, completedIso) {
+  const s = toTrDate(startedIso);
+  if (Number.isNaN(s.getTime())) return "-";
+  const sh = `${pad2(s.getUTCHours())}:${pad2(s.getUTCMinutes())}`;
+  const sd = `${pad2(s.getUTCDate())}.${pad2(s.getUTCMonth() + 1)}.${s.getUTCFullYear()}`;
+  if (!completedIso) return `[${sh} ${sd}]`;
+  const e = toTrDate(completedIso);
+  if (Number.isNaN(e.getTime())) return `[${sh} ${sd}]`;
+  const eh = `${pad2(e.getUTCHours())}:${pad2(e.getUTCMinutes())}`;
+  const ed = `${pad2(e.getUTCDate())}.${pad2(e.getUTCMonth() + 1)}.${e.getUTCFullYear()}`;
+  if (sd === ed) return `[${sh}-${eh} ${sd}]`;
+  return `[${sh} ${pad2(s.getUTCDate())}.${pad2(s.getUTCMonth() + 1)}-${eh} ${ed}]`;
+}
+
+function formatTrDateTime(iso) {
+  if (!iso) return "";
+  const d = toTrDate(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+}
+
+export function getPeriodRange(donem, now = new Date()) {
+  const trNow = toTrDate(now);
+  const y = trNow.getUTCFullYear();
+  const m = trNow.getUTCMonth();
+  const d = trNow.getUTCDate();
+  const day = trNow.getUTCDay();
+  const diffToMon = (day + 6) % 7;
+  const endIso = now.toISOString();
+  const fmtDay = (ms) => {
+    const t = new Date(ms + TR_OFFSET_MS);
+    return `${pad2(t.getUTCDate())}.${pad2(t.getUTCMonth() + 1)}.${t.getUTCFullYear()}`;
+  };
+
+  if (donem === "haftalik") {
+    const startMs = Date.UTC(y, m, d - diffToMon, 0, 0, 0) - TR_OFFSET_MS;
+    return { title: `HAFTALIK RAPOR (${fmtDay(startMs)}-${fmtDay(now.getTime())})`, header: "HAFTALIK TESLİMAT", startIso: new Date(startMs).toISOString(), endIso };
+  }
+  if (donem === "gecen_hafta") {
+    const endMs = Date.UTC(y, m, d - diffToMon, 0, 0, 0) - TR_OFFSET_MS;
+    const startMs = endMs - 7 * 86400 * 1000;
+    return { title: `GEÇEN HAFTA RAPORU (${fmtDay(startMs)}-${fmtDay(endMs - 1)})`, header: "HAFTALIK TESLİMAT", startIso: new Date(startMs).toISOString(), endIso: new Date(endMs).toISOString() };
+  }
+  if (donem === "aylik") {
+    const startMs = Date.UTC(y, m, 1, 0, 0, 0) - TR_OFFSET_MS;
+    return { title: `AYLIK RAPOR (${fmtDay(startMs)}-${fmtDay(now.getTime())})`, header: "AYLIK TESLİMAT", startIso: new Date(startMs).toISOString(), endIso };
+  }
+  if (donem === "ucay") {
+    const startMs = Date.UTC(y, m - 3, d, 0, 0, 0) - TR_OFFSET_MS;
+    return { title: `SON 3 AY RAPORU (${fmtDay(startMs)}-${fmtDay(now.getTime())})`, header: "3 AYLIK TESLİMAT", startIso: new Date(startMs).toISOString(), endIso };
+  }
+  const startMs = now.getTime() - 30 * 86400 * 1000;
+  return { title: `SON 30 GÜN RAPORU (${fmtDay(startMs)}-${fmtDay(now.getTime())})`, header: "30 GÜNLÜK TESLİMAT", startIso: new Date(startMs).toISOString(), endIso };
+}
+
+// ---------------------------------------------------------------- Cihaz kimlik doğrulama & sayaç
+async function authenticateDevice(db, request) {
+  const token = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!token) return null;
+  const hash = await sha256Hex(token);
+  return db.prepare(`
+    SELECT d.id AS device_id, d.member_id, m.full_name, m.discord_id, m.discord_username,
+           m.counter_baseline, m.status AS member_status, r.name AS rank_name
+    FROM devices d
+    JOIN members m ON m.id = d.member_id
+    LEFT JOIN ranks r ON r.id = m.rank_id
+    WHERE d.token_hash=? AND d.revoked_at IS NULL AND m.status='active'
+  `).bind(hash).first();
+}
+
+export async function getDriverCurrentCounter(db, memberId, counterBaseline) {
+  const row = await db.prepare(`
+    SELECT MAX(order_counter_end) AS max_end, COALESCE(SUM(run_count), 0) AS total_runs
+    FROM dispatches
+    WHERE member_id=? AND verification != 'rejected'
+  `).bind(memberId).first();
+  const base = counterBaseline ?? 0;
+  const maxEnd = row?.max_end ?? 0;
+  return maxEnd > 0 ? Math.max(base, maxEnd) : base + (row?.total_runs ?? 0);
+}
+
+export async function deviceConfig(db, request, now = new Date()) {
+  const auth = await authenticateDevice(db, request);
+  if (!auth) return { status: 401, body: { error: "Yetkisiz veya iptal edilmiş cihaz anahtarı." } };
+  await db.prepare("UPDATE devices SET last_seen_at=? WHERE id=?").bind(now.toISOString(), auth.device_id).run();
+  const currentCounter = await getDriverCurrentCounter(db, auth.member_id, auth.counter_baseline);
+  const vehicles = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons, min_deliveries FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC, min_deliveries ASC").all()).results
+    .map((v) => ({ ...v, eligible: currentCounter >= v.min_deliveries }));
+  const companies = (await db.prepare("SELECT id, code, name FROM companies WHERE status='active' ORDER BY name ASC").all()).results;
+  return {
+    status: 200,
+    body: {
+      driver: {
+        id: auth.member_id,
+        full_name: auth.full_name,
+        discord_username: auth.discord_username,
+        rank_name: auth.rank_name,
+        counter_baseline: auth.counter_baseline,
+        current_counter: currentCounter,
+      },
+      vehicles,
+      companies,
+      free_market_enabled: true,
+      server_time: now.toISOString(),
+    },
+  };
+}
+
+export async function deviceStats(db, request, now = new Date()) {
+  const auth = await authenticateDevice(db, request);
+  if (!auth) return { status: 401, body: { error: "Yetkisiz veya iptal edilmiş cihaz anahtarı." } };
+  const currentCounter = await getDriverCurrentCounter(db, auth.member_id, auth.counter_baseline);
+  const trNow = toTrDate(now);
+  const todayStart = new Date(Date.UTC(trNow.getUTCFullYear(), trNow.getUTCMonth(), trNow.getUTCDate(), 0, 0, 0) - TR_OFFSET_MS).toISOString();
+  const weekRange = getPeriodRange("haftalik", now);
+
+  const recent = (await db.prepare(`
+    SELECT d.id, d.dispatch_type, d.company_name_snapshot, v.display_name AS vehicle_name,
+           d.started_at, d.completed_at, d.delivered_cartons, d.run_count, d.canceled_count,
+           d.status, d.verification
+    FROM dispatches d
+    JOIN vehicles v ON v.vehicle_code = d.vehicle_code
+    WHERE d.member_id=? AND d.verification != 'rejected'
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+    LIMIT 30
+  `).bind(auth.member_id).all()).results;
+
+  const sumBetween = (startIso) => recent
+    .filter((r) => r.status === "completed" && (r.completed_at ?? r.started_at) >= startIso)
+    .reduce((acc, r) => ({
+      cartons: acc.cartons + (r.delivered_cartons ?? 0),
+      runs: acc.runs + (r.run_count ?? 0),
+      tours: acc.tours + 1,
+    }), { cartons: 0, runs: 0, tours: 0 });
+
+  return {
+    status: 200,
+    body: {
+      current_counter: currentCounter,
+      today: sumBetween(todayStart),
+      week: sumBetween(weekRange.startIso),
+      recent: recent.map((r) => ({ ...r, time_range_tr: formatTrRange(r.started_at, r.completed_at) })),
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Sevkiyat gönderme & #sevkiyat-logları kutusu
+export function shipmentMessage(d, extras = {}) {
+  const warnings = Array.isArray(d.warnings) ? d.warnings : (() => { try { return JSON.parse(d.warnings || "[]"); } catch { return []; } })();
+  const stateLabel = d.verification === "approved" ? "Onaylandı ✅" : d.verification === "rejected" ? "Reddedildi ❌" : "İnceleme bekliyor";
+  const color = d.verification === "approved" ? 0x2ecc71 : d.verification === "rejected" ? 0xe74c3c : warnings.length ? 0xe67e22 : 0xf1c40f;
+  const companyText = d.dispatch_type === "free_market"
+    ? `🌐 Serbest Piyasa: ${d.company_name_snapshot}`
+    : `🏢 ${d.company_name_snapshot}${extras.channelId ? ` (<#${extras.channelId}>)` : ""}`;
+  const counterText = d.order_counter_start != null && d.order_counter_end != null
+    ? (d.order_counter_start === d.order_counter_end ? String(d.order_counter_end) : `${d.order_counter_start} → ${d.order_counter_end}`)
+    : (d.order_counter_end != null ? String(d.order_counter_end) : "-");
+  const cartonText = d.delivered_cartons != null ? `${d.delivered_cartons} koli` : "Bilinmiyor";
+  const runsText = `${d.run_count} tamamlandı${d.canceled_count ? `, ${d.canceled_count} iptal` : ""}`;
+
+  const fields = [
+    { name: "Personel", value: d.discord_id ? `<@${d.discord_id}> (${d.full_name})` : d.full_name, inline: true },
+    { name: "İşletme / Hedef", value: companyText, inline: true },
+    { name: "Araç", value: `${d.vehicle_name} (maks ${d.capacity_cartons})`, inline: true },
+    { name: "Teslim Edilen Koli", value: cartonText, inline: true },
+    { name: "Koşu Sayısı", value: runsText, inline: true },
+    { name: "Tarih ve Saat", value: formatTrRange(d.started_at, d.completed_at), inline: true },
+    { name: "Sipariş Sayacı", value: counterText, inline: true },
+  ];
+  if (warnings.length) fields.push({ name: "⚠️ Uyarılar", value: warnings.map((w) => `• ${w}`).join("\n").slice(0, 1000) });
+  if (d.decided_by) {
+    fields.push({ name: "Karar", value: `<@${d.decided_by}> • <t:${Math.floor(Date.parse(d.decided_at) / 1000)}:f>` });
+  }
+  if (extras.editNote) fields.push({ name: "Son Düzenleme", value: extras.editNote });
+
+  const canAct = d.verification === "needs_review" || d.verification === "unknown";
+  const components = canAct ? [{
+    type: 1,
+    components: [
+      { type: 2, style: 3, label: "Onayla", custom_id: `disp:approve:${d.id}` },
+      { type: 2, style: 4, label: "Reddet", custom_id: `disp:reject:${d.id}` },
+      { type: 2, style: 1, label: "Düzenle", custom_id: `disp:edit:${d.id}` },
+    ],
+  }] : [];
+
+  return {
+    embeds: [{
+      title: `Sevkiyat Logu #${d.id} · ${stateLabel}`,
+      color,
+      fields,
+      footer: { text: extras.footerNote ?? `Kaynak: ${d.source_kind ?? "velvet_driver"}` },
+    }],
+    components,
+    allowed_mentions: { parse: [] },
+  };
+}
+
+function partnerChannelMessage(d) {
+  return {
+    embeds: [{
+      title: `📦 Teslimat Bilgilendirmesi #${d.id}`,
+      color: 0x2ecc71,
+      fields: [
+        { name: "Personel Adı", value: d.full_name, inline: true },
+        { name: "Kullanılan Araç", value: d.vehicle_name, inline: true },
+        { name: "Teslim Edilen Koli", value: d.delivered_cartons != null ? `${d.delivered_cartons} adet` : "Bilinmiyor", inline: true },
+        { name: "Tarih ve Zaman", value: formatTrRange(d.started_at, d.completed_at), inline: false },
+      ],
+      footer: { text: "The Velvet Logistics • Doğrulanmış Sevkiyat Kaydı" },
+    }],
+    allowed_mentions: { parse: [] },
+  };
+}
+
+const optInt = (v, min = 0, max = 10_000_000) => {
+  if (v === null || v === undefined || v === "") return { ok: true, value: null };
+  const n = typeof v === "number" ? v : Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) return { ok: false };
+  return { ok: true, value: n };
+};
+
+export async function submitDispatch(db, env, rest, request, now = new Date()) {
+  const auth = await authenticateDevice(db, request);
+  if (!auth) return { status: 401, body: { error: "Yetkisiz veya iptal edilmiş cihaz anahtarı." } };
+  const text = await request.text();
+  if (text.length > 16384) return { status: 413, body: { error: "Veri boyutu çok büyük." } };
+  let p;
+  try { p = JSON.parse(text); } catch { return { status: 400, body: { error: "Bozuk JSON." } }; }
+
+  const dispatchId = String(p?.dispatch_id ?? "").trim();
+  if (!dispatchId || dispatchId.length > 100) return { status: 400, body: { error: "Geçerli dispatch_id gerekli." } };
+
+  const existingById = await db.prepare("SELECT id, verification FROM dispatches WHERE dispatch_id=?").bind(dispatchId).first();
+  if (existingById) return { status: 200, body: { id: existingById.id, duplicate: true, verification: existingById.verification } };
+
+  const sourceHash = p?.source_message_hash ? String(p.source_message_hash).trim().slice(0, 128) : null;
+  if (sourceHash) {
+    const existingByHash = await db.prepare("SELECT id, verification FROM dispatches WHERE source_message_hash=?").bind(sourceHash).first();
+    if (existingByHash) return { status: 200, body: { id: existingByHash.id, duplicate: true, verification: existingByHash.verification } };
+  }
+
+  const dispatchType = p?.dispatch_type === "free_market" ? "free_market" : "partner";
+  const vQuery = String(p?.vehicle_code ?? "").trim();
+  const vehicle = await db.prepare("SELECT * FROM vehicles WHERE active=1 AND (vehicle_code=? OR lower(display_name)=lower(?))").bind(vQuery, vQuery).first();
+  if (!vehicle) return { status: 400, body: { error: "Geçersiz veya pasif araç." } };
+
+  let company = null;
+  let companyNameSnapshot = "";
+  if (dispatchType === "partner") {
+    if (p?.company_id != null) company = await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(p.company_id)).first();
+    else if (p?.company_code) company = await db.prepare("SELECT * FROM companies WHERE code=? AND status='active'").bind(String(p.company_code)).first();
+    if (!company) return { status: 400, body: { error: "Aktif iş ortağı firma bulunamadı." } };
+    companyNameSnapshot = company.name;
+  } else {
+    companyNameSnapshot = String(p?.destination_name ?? "").trim().replace(/\s+/g, " ");
+    if (companyNameSnapshot.length < 2 || companyNameSnapshot.length > 80)
+      return { status: 400, body: { error: "Serbest piyasa hedef işletme adı 2-80 karakter olmalı." } };
+  }
+
+  const startedMs = Date.parse(p?.started_at);
+  const completedMs = p?.completed_at ? Date.parse(p.completed_at) : startedMs;
+  if (Number.isNaN(startedMs) || Number.isNaN(completedMs) || completedMs < startedMs)
+    return { status: 400, body: { error: "Başlangıç veya bitiş zamanı geçersiz." } };
+
+  const status = ["completed", "canceled", "incomplete"].includes(p?.status) ? p.status : "completed";
+  const loaded = optInt(p?.loaded_cartons, 0, 100000);
+  const delivered = optInt(p?.delivered_cartons, 0, 100000);
+  const runs = optInt(p?.run_count ?? 0, 0, 1000);
+  const canceled = optInt(p?.canceled_count ?? 0, 0, 1000);
+  const cStart = optInt(p?.order_counter_start);
+  const cEnd = optInt(p?.order_counter_end);
+  if (!loaded.ok || !delivered.ok || !runs.ok || !canceled.ok || !cStart.ok || !cEnd.ok || runs.value === null || canceled.value === null)
+    return { status: 400, body: { error: "Koli veya sayaç alanları geçersiz." } };
+
+  const prevCounter = await getDriverCurrentCounter(db, auth.member_id, auth.counter_baseline);
+  const warnings = [];
+  if (prevCounter < vehicle.min_deliveries) {
+    warnings.push(`Seviye uyumsuzluğu: şoför sayacı (${prevCounter}), ${vehicle.display_name} için gereken ${vehicle.min_deliveries} teslimatın altında.`);
+  }
+  if (loaded.value !== null && delivered.value !== null && loaded.value !== delivered.value) {
+    warnings.push(`Yüklenen (${loaded.value}) ve boşaltılan (${delivered.value}) kasa eşit değil.`);
+  }
+  if (delivered.value !== null && runs.value > 0 && delivered.value > vehicle.capacity_cartons * runs.value) {
+    warnings.push(`Teslim edilen (${delivered.value}), ${runs.value} koşuluk araç kapasitesini (${vehicle.capacity_cartons * runs.value}) aşıyor.`);
+  }
+  if (cStart.value !== null && prevCounter > 0 && cStart.value > prevCounter + 1) {
+    warnings.push(`Sayaç atlaması: önceki ${prevCounter}, bu tur başlangıcı ${cStart.value} (${cStart.value - prevCounter - 1} eksik koşu olabilir).`);
+  }
+  if (cStart.value !== null && cEnd.value !== null && cEnd.value < cStart.value) {
+    warnings.push(`Sayaç gerilemesi: başlangıç ${cStart.value} > bitiş ${cEnd.value}.`);
+  }
+  if (cEnd.value !== null && prevCounter > 0 && cEnd.value <= prevCounter) {
+    warnings.push(`Sipariş sayacı (${cEnd.value}) önceki sayaçtan (${prevCounter}) büyük değil.`);
+  }
+  if (status === "completed" && delivered.value === null) {
+    warnings.push("Teslim edilen koli miktarı belirlenemedi (kapasite varsayılmadı).");
+  }
+  if (runs.value > 0 && (completedMs - startedMs) < runs.value * 45000) {
+    warnings.push("Koşu süresi olağandışı kısa görünüyor.");
+  }
+
+  const verification = "needs_review";
+  const ins = await db.prepare(`
+    INSERT INTO dispatches (
+      dispatch_id, source_message_hash, member_id, device_id, vehicle_code, company_id,
+      company_name_snapshot, dispatch_type, started_at, completed_at, loaded_cartons, delivered_cartons,
+      run_count, canceled_count, order_counter_start, order_counter_end, status, verification,
+      source_kind, source_file_hash, source_line_number, minimal_source_excerpt, parser_version, warnings, received_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  `).bind(
+    dispatchId, sourceHash, auth.member_id, auth.device_id, vehicle.vehicle_code, company?.id ?? null,
+    companyNameSnapshot, dispatchType, new Date(startedMs).toISOString(), new Date(completedMs).toISOString(),
+    loaded.value, delivered.value, runs.value, canceled.value, cStart.value, cEnd.value, status, verification,
+    String(p?.source_kind ?? "velvet_driver").slice(0, 40),
+    p?.source_file_hash ? String(p.source_file_hash).slice(0, 128) : null,
+    Number.isInteger(p?.source_line_number) ? p.source_line_number : null,
+    p?.minimal_source_excerpt ? String(p.minimal_source_excerpt).slice(0, 300) : null,
+    p?.parser_version ? String(p.parser_version).slice(0, 40) : null,
+    JSON.stringify(warnings), now.toISOString()
+  ).run();
+  const id = ins.meta.last_row_id;
+
+  const logChannel = await getSetting(db, "shipment_log_channel_id");
+  if (logChannel && rest) {
+    const view = {
+      id,
+      discord_id: auth.discord_id,
+      full_name: auth.full_name,
+      dispatch_type: dispatchType,
+      company_name_snapshot: companyNameSnapshot,
+      vehicle_name: vehicle.display_name,
+      capacity_cartons: vehicle.capacity_cartons,
+      delivered_cartons: delivered.value,
+      run_count: runs.value,
+      canceled_count: canceled.value,
+      started_at: new Date(startedMs).toISOString(),
+      completed_at: new Date(completedMs).toISOString(),
+      order_counter_start: cStart.value,
+      order_counter_end: cEnd.value,
+      verification,
+      source_kind: String(p?.source_kind ?? "velvet_driver"),
+      warnings,
+    };
+    try {
+      const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: company?.discord_channel_id }));
+      await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
+    } catch { /* kanal izni yoksa kayıt DB'de saklanır */ }
+  }
+
+  return { status: 201, body: { id, duplicate: false, verification, warnings } };
+}
+
+// ---------------------------------------------------------------- Discord Onay / Red / Düzenleme
+async function loadDispatchView(db, id) {
+  return db.prepare(`
+    SELECT d.*, m.full_name, m.discord_id, v.display_name AS vehicle_name, v.capacity_cartons,
+           c.discord_channel_id AS company_channel_id
+    FROM dispatches d
+    JOIN members m ON m.id = d.member_id
+    JOIN vehicles v ON v.vehicle_code = d.vehicle_code
+    LEFT JOIN companies c ON c.id = d.company_id
+    WHERE d.id=?
+  `).bind(Number(id) || 0).first();
+}
+
+export async function handleDispatchButton(it, user, ctx, action, id) {
+  const { db, env, rest, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const d = await loadDispatchView(db, id);
+  if (!d) return reply("Sevkiyat kaydı bulunamadı.");
+
+  if (action === "edit") {
+    if (!["needs_review", "unknown"].includes(d.verification)) return reply("Yalnızca inceleme bekleyen sevkiyatlar buradan düzenlenebilir.");
+    return {
+      type: 9,
+      data: {
+        custom_id: `disp_edit:${d.id}`,
+        title: `Sevkiyat #${d.id} Düzenle`,
+        components: [
+          { type: 1, components: [{ type: 4, custom_id: "delivered_cartons", label: "Teslim Edilen Koli Sayısı", style: 1, required: false, value: d.delivered_cartons != null ? String(d.delivered_cartons) : "" }] },
+          { type: 1, components: [{ type: 4, custom_id: "company_name", label: "Firma / Hedef İşletme Adı", style: 1, required: false, value: d.company_name_snapshot }] },
+          { type: 1, components: [{ type: 4, custom_id: "reason", label: "Düzenleme Sebebi", style: 1, required: true, placeholder: "Örn: Şoför eksik koli bildirmiş" }] },
+        ],
+      },
+    };
+  }
+
+  if (!["approve", "reject"].includes(action)) return reply("Bilinmeyen işlem.");
+  if (!["needs_review", "unknown"].includes(d.verification)) return reply("Bu sevkiyat zaten karara bağlanmış.");
+
+  const state = action === "approve" ? "approved" : "rejected";
+  const at = now();
+  const upd = await db.prepare("UPDATE dispatches SET verification=?, decided_by=?, decided_at=? WHERE id=? AND verification IN ('needs_review','unknown')")
+    .bind(state, String(user.id), at.toISOString(), d.id).run();
+  if (upd.meta.changes !== 1) return reply("Bu kayıt başka biri tarafından karara bağlandı.");
+
+  let footerNote;
+  if (state === "approved" && d.dispatch_type === "partner" && d.company_channel_id && rest) {
+    try {
+      const sent = await rest("POST", `/channels/${d.company_channel_id}/messages`, partnerChannelMessage(d));
+      await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, d.id).run();
+    } catch {
+      footerNote = "⚠️ Onaylandı fakat iş ortağı kanalına mesaj gönderilemedi (kanal iznini kontrol et).";
+    }
+  }
+  await audit(db, at, user.id, `dispatch_${state}`, `dispatch:${d.id}`, { dispatch_type: d.dispatch_type, cartons: d.delivered_cartons });
+  const updated = await loadDispatchView(db, d.id);
+  return { type: 7, data: shipmentMessage(updated, { channelId: updated.company_channel_id, footerNote }) };
+}
+
+export async function handleDispatchModal(it, user, ctx) {
+  const { db, env, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const [, id] = String(it.data?.custom_id ?? "").split(":");
+  const d = await loadDispatchView(db, id);
+  if (!d) return reply("Sevkiyat kaydı bulunamadı.");
+
+  const fields = {};
+  for (const row of it.data?.components ?? []) {
+    for (const c of row.components ?? []) fields[c.custom_id] = String(c.value ?? "").trim();
+  }
+  const reason = fields.reason;
+  if (!reason || reason.length < 2) return reply("Düzenleme sebebi girmelisin.");
+
+  let newCartons = d.delivered_cartons;
+  if (fields.delivered_cartons !== undefined && fields.delivered_cartons !== "") {
+    const parsed = Number(fields.delivered_cartons);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 100000) return reply("Koli sayısı 0-100.000 arası tam sayı olmalı.");
+    newCartons = parsed;
+  }
+
+  let newCompanyId = d.company_id;
+  let newCompanyName = d.company_name_snapshot;
+  let newDispatchType = d.dispatch_type;
+  if (fields.company_name && fields.company_name !== d.company_name_snapshot) {
+    const matched = await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?) AND status='active'").bind(fields.company_name).first();
+    if (matched) {
+      newCompanyId = matched.id;
+      newCompanyName = matched.name;
+      newDispatchType = "partner";
+    } else {
+      newCompanyName = fields.company_name.slice(0, 80);
+    }
+  }
+
+  const iso = now().toISOString();
+  if (newCartons !== d.delivered_cartons) {
+    await db.prepare("INSERT INTO dispatch_edits (dispatch_id_fk, edited_by, edited_at, field_name, old_value, new_value, reason) VALUES (?,?,?,?,?,?,?)")
+      .bind(d.id, String(user.id), iso, "delivered_cartons", d.delivered_cartons == null ? null : String(d.delivered_cartons), String(newCartons), reason).run();
+  }
+  if (newCompanyName !== d.company_name_snapshot) {
+    await db.prepare("INSERT INTO dispatch_edits (dispatch_id_fk, edited_by, edited_at, field_name, old_value, new_value, reason) VALUES (?,?,?,?,?,?,?)")
+      .bind(d.id, String(user.id), iso, "company_name", d.company_name_snapshot, newCompanyName, reason).run();
+  }
+
+  await db.prepare("UPDATE dispatches SET delivered_cartons=?, company_id=?, company_name_snapshot=?, dispatch_type=? WHERE id=?")
+    .bind(newCartons, newCompanyId, newCompanyName, newDispatchType, d.id).run();
+  await audit(db, now(), user.id, "dispatch_edit", `dispatch:${d.id}`, { reason, newCartons, newCompanyName });
+
+  const updated = await loadDispatchView(db, d.id);
+  return { type: 7, data: shipmentMessage(updated, { channelId: updated.company_channel_id, editNote: `<@${user.id}> (${reason})` }) };
+}
+
+// ---------------------------------------------------------------- Raporlar & Sorgular
+async function cmdRapor(it, user, ctx) {
+  const { db, now } = ctx;
+  const donem = opt(it, "donem") ?? "haftalik";
+  const range = getPeriodRange(donem, now());
+  const drivers = (await db.prepare("SELECT id, full_name FROM members WHERE status!='archived' ORDER BY full_name ASC").all()).results;
+  const rows = (await db.prepare(`
+    SELECT d.*, v.display_name AS vehicle_name
+    FROM dispatches d
+    JOIN vehicles v ON v.vehicle_code = d.vehicle_code
+    WHERE d.status='completed' AND d.verification='approved'
+      AND COALESCE(d.completed_at, d.started_at) >= ? AND COALESCE(d.completed_at, d.started_at) <= ?
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+  `).bind(range.startIso, range.endIso).all()).results;
+
+  const byDriver = new Map();
+  for (const r of rows) {
+    if (!byDriver.has(r.member_id)) byDriver.set(r.member_id, []);
+    byDriver.get(r.member_id).push(r);
+  }
+
+  const enriched = drivers.map((drv) => {
+    const list = byDriver.get(drv.id) ?? [];
+    const total = list.reduce((s, r) => s + (r.delivered_cartons ?? 0), 0);
+    return { drv, list, total };
+  }).sort((a, b) => b.total - a.total || a.drv.full_name.localeCompare(b.drv.full_name, "tr"));
+
+  const blocks = enriched.map(({ drv, list, total }) => {
+    if (!list.length) return `**${drv.full_name}**\n${range.header}: BULUNAMADI\nTeslimat kaydı bulunamadı.`;
+    const lines = list.map((r) => {
+      const label = r.dispatch_type === "free_market" ? `Serbest Piyasa (${r.company_name_snapshot})` : r.company_name_snapshot;
+      const qty = r.delivered_cartons != null ? r.delivered_cartons : "Bilinmiyor";
+      return `• ${label}: ${qty} ${formatTrRange(r.started_at, r.completed_at)}`;
+    });
+    return `**${drv.full_name}**\n${range.header}: **${total} ADET**\n${lines.join("\n")}`;
+  });
+
+  let desc = "";
+  let truncated = false;
+  for (const b of blocks) {
+    if ((desc + "\n\n" + b).length > 3800) { truncated = true; break; }
+    desc = desc ? `${desc}\n\n${b}` : b;
+  }
+  if (truncated) desc += "\n\n*(Tam liste için `/rapor-indir` kullanın.)*";
+
+  return replyEmbed({
+    title: range.title,
+    description: desc || "Kayıtlı şoför bulunamadı.",
+    color: 0x3498db,
+    footer: { text: `Toplam onaylı sevkiyat: ${rows.length} • Saat dilimi: Europe/Istanbul` },
+  });
+}
+
+function csvCell(v) {
+  const s = v === null || v === undefined ? "" : String(v);
+  return /[;"\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+async function cmdRaporIndir(it, user, ctx) {
+  const { db, env, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const donem = opt(it, "donem") ?? "haftalik";
+  const range = getPeriodRange(donem, now());
+  const rows = (await db.prepare(`
+    SELECT d.*, m.full_name, r.name AS rank_name, v.display_name AS vehicle_name
+    FROM dispatches d
+    JOIN members m ON m.id = d.member_id
+    LEFT JOIN ranks r ON r.id = m.rank_id
+    JOIN vehicles v ON v.vehicle_code = d.vehicle_code
+    WHERE COALESCE(d.completed_at, d.started_at) >= ? AND COALESCE(d.completed_at, d.started_at) <= ?
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+  `).bind(range.startIso, range.endIso).all()).results;
+
+  const header = ["Kayıt No", "Şoför", "Rütbe", "Tür", "Firma / Hedef", "Araç", "Yüklenen Koli", "Teslim Edilen Koli", "Koşu", "İptal", "Başlangıç (TR)", "Bitiş (TR)", "Sayaç Başlangıç", "Sayaç Bitiş", "Durum", "Onay", "Uyarılar"];
+  const lines = [header.map(csvCell).join(";")];
+  for (const r of rows) {
+    lines.push([
+      r.id, r.full_name, r.rank_name ?? "", r.dispatch_type === "free_market" ? "Serbest Piyasa" : "İş Ortağı",
+      r.company_name_snapshot, r.vehicle_name, r.loaded_cartons ?? "", r.delivered_cartons ?? "",
+      r.run_count, r.canceled_count, formatTrDateTime(r.started_at), formatTrDateTime(r.completed_at),
+      r.order_counter_start ?? "", r.order_counter_end ?? "", r.status, r.verification, r.warnings ?? "",
+    ].map(csvCell).join(";"));
+  }
+  const csv = lines.join("\r\n");
+  const filename = `velvet-rapor-${donem}.csv`;
+  const fd = new FormData();
+  fd.append("payload_json", JSON.stringify({
+    type: 4,
+    data: {
+      content: `📊 **${range.title}** (${rows.length} kayıt) Excel uyumlu CSV olarak hazırlandı.`,
+      flags: 64,
+      attachments: [{ id: 0, filename }],
+    },
+  }));
+  fd.append("files[0]", new Blob(["\uFEFF" + csv], { type: "text/csv; charset=utf-8" }), filename);
+  return fd;
+}
+
+async function cmdSoforDetay(it, user, ctx) {
+  const { db, now } = ctx;
+  const q = String(opt(it, "sofor") ?? "").trim();
+  const m = /^\d+$/.test(q)
+    ? await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE m.id=?").bind(Number(q)).first()
+    : await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE lower(m.full_name)=lower(?) OR lower(m.discord_username)=lower(?)").bind(q, q.replace(/^@/, "")).first();
+  if (!m) return reply("Şoför bulunamadı.");
+
+  const currentCounter = await getDriverCurrentCounter(db, m.id, m.counter_baseline);
+  const maxVeh = await db.prepare("SELECT MAX(capacity_cartons) AS cap FROM vehicles WHERE active=1 AND min_deliveries<=?").bind(currentCounter).first();
+  const all = (await db.prepare(`
+    SELECT d.*, v.display_name AS vehicle_name
+    FROM dispatches d JOIN vehicles v ON v.vehicle_code=d.vehicle_code
+    WHERE d.member_id=? AND d.status='completed' AND d.verification='approved'
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+  `).bind(m.id).all()).results;
+
+  const t7 = new Date(now().getTime() - 7 * 86400 * 1000).toISOString();
+  const t30 = new Date(now().getTime() - 30 * 86400 * 1000).toISOString();
+  const sum = (arr) => arr.reduce((a, r) => ({ cnt: a.cnt + 1, cartons: a.cartons + (r.delivered_cartons ?? 0) }), { cnt: 0, cartons: 0 });
+  const tot = sum(all);
+  const s7 = sum(all.filter((r) => (r.completed_at ?? r.started_at) >= t7));
+  const s30 = sum(all.filter((r) => (r.completed_at ?? r.started_at) >= t30));
+  const last = all[0];
+  const lastText = last ? `${last.company_name_snapshot} • ${last.delivered_cartons ?? "?"} koli (${last.vehicle_name}) ${formatTrRange(last.started_at, last.completed_at)}` : "Teslimat kaydı bulunamadı.";
+  const hist = all.slice(0, 8).map((r) => `• ${r.dispatch_type === "free_market" ? "🌐 " : ""}${r.company_name_snapshot}: ${r.delivered_cartons ?? "?"} ${formatTrRange(r.started_at, r.completed_at)}`).join("\n") || "Henüz onaylı teslimat yok.";
+
+  return replyEmbed({
+    title: `Şoför Profili: ${m.full_name}`,
+    color: 0x1abc9c,
+    fields: [
+      { name: "Rütbe / Durum", value: `${m.rank_name ?? "Rütbesiz"} • ${m.status}`, inline: true },
+      { name: "Güncel Sayaç / Maks. Araç", value: `${currentCounter} teslimat (${maxVeh?.cap ?? 5} koli)`, inline: true },
+      { name: "Toplam / Son 30 Gün / Son 7 Gün", value: `Toplam: ${tot.cnt} tur (${tot.cartons} koli)\n30 Gün: ${s30.cnt} tur (${s30.cartons} koli)\n7 Gün: ${s7.cnt} tur (${s7.cartons} koli)` },
+      { name: "En Son Teslimat", value: lastText },
+      { name: "Son Teslimatlar", value: hist.slice(0, 1000) },
+    ],
+  });
+}
+
+async function cmdSonTeslimatlar(it, user, ctx) {
+  const { db } = ctx;
+  const drivers = (await db.prepare("SELECT id, full_name FROM members WHERE status!='archived' ORDER BY full_name ASC").all()).results;
+  const lastRows = (await db.prepare(`
+    SELECT d.member_id, d.company_name_snapshot, d.dispatch_type, d.delivered_cartons, d.started_at, d.completed_at
+    FROM dispatches d
+    WHERE d.status='completed' AND d.verification='approved'
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+  `).all()).results;
+  const lastByDriver = new Map();
+  for (const r of lastRows) if (!lastByDriver.has(r.member_id)) lastByDriver.set(r.member_id, r);
+  const lines = drivers.map((drv) => {
+    const r = lastByDriver.get(drv.id);
+    if (!r) return `• **${drv.full_name}**: Teslimat kaydı bulunamadı.`;
+    const tag = r.dispatch_type === "free_market" ? `Serbest Piyasa (${r.company_name_snapshot})` : r.company_name_snapshot;
+    return `• **${drv.full_name}**: ${tag} (${r.delivered_cartons ?? "?"} koli) ${formatTrRange(r.started_at, r.completed_at)}`;
+  });
+  return replyEmbed({ title: "Son Onaylı Teslimatlar", description: lines.join("\n").slice(0, 3900) || "Kayıt yok.", color: 0x9b59b6 });
+}
+
+async function cmdVeriDurumu(it, user, ctx) {
+  const { db, env } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const counts = await db.prepare(`
+    SELECT
+      COUNT(*) AS total,
+      SUM(CASE WHEN verification='approved' THEN 1 ELSE 0 END) AS approved,
+      SUM(CASE WHEN verification IN ('needs_review','unknown') THEN 1 ELSE 0 END) AS pending,
+      SUM(CASE WHEN verification='rejected' THEN 1 ELSE 0 END) AS rejected,
+      SUM(CASE WHEN dispatch_type='free_market' AND verification='approved' THEN 1 ELSE 0 END) AS free_market,
+      SUM(CASE WHEN status='canceled' THEN 1 ELSE 0 END) AS canceled
+    FROM dispatches
+  `).first();
+  return replyEmbed({
+    title: "Veri Doğrulama ve Kapsama Durumu",
+    color: 0x34495e,
+    fields: [
+      { name: "Toplam Sevkiyat", value: String(counts.total ?? 0), inline: true },
+      { name: "Onaylı", value: String(counts.approved ?? 0), inline: true },
+      { name: "İnceleme Bekleyen", value: String(counts.pending ?? 0), inline: true },
+      { name: "Reddedilen", value: String(counts.rejected ?? 0), inline: true },
+      { name: "Serbest Piyasa (Onaylı)", value: String(counts.free_market ?? 0), inline: true },
+      { name: "İptal Edilen Koşular", value: String(counts.canceled ?? 0), inline: true },
+    ],
+  });
+}
+
+async function cmdTeslimatInceleme(it, user, ctx) {
+  const { db, env } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const rows = (await db.prepare(`
+    SELECT d.id, m.full_name, d.company_name_snapshot, d.delivered_cartons, d.started_at, d.completed_at
+    FROM dispatches d JOIN members m ON m.id=d.member_id
+    WHERE d.verification IN ('needs_review','unknown')
+    ORDER BY d.received_at ASC LIMIT 20
+  `).all()).results;
+  const desc = rows.map((r) => `• **#${r.id}** — ${r.full_name} → ${r.company_name_snapshot} (${r.delivered_cartons ?? "?"} koli) ${formatTrRange(r.started_at, r.completed_at)}`).join("\n");
+  return replyEmbed({
+    title: `İnceleme Bekleyen Sevkiyatlar (${rows.length})`,
+    description: desc || "İnceleme bekleyen sevkiyat yok ✅",
+    color: 0xf39c12,
+  });
+}
+
+export async function handleDispatchCommand(it, user, ctx) {
+  switch (it.data?.name) {
+    case "rapor": return cmdRapor(it, user, ctx);
+    case "rapor-indir": return cmdRaporIndir(it, user, ctx);
+    case "sofor": return cmdSoforDetay(it, user, ctx);
+    case "son-teslimatlar": return cmdSonTeslimatlar(it, user, ctx);
+    case "veri-durumu": return cmdVeriDurumu(it, user, ctx);
+    case "teslimat-inceleme": return cmdTeslimatInceleme(it, user, ctx);
+    default: return null;
+  }
+}
