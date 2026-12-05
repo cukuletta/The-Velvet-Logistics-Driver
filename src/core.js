@@ -1,5 +1,6 @@
 // Kayıt/onay mantığı ve etkileşim yönlendirme.
 import { ADMIN_COMMANDS, handleAdminCommand, handleAutocomplete } from "./admin.js";
+import { DISPATCH_COMMANDS, handleDispatchCommand, handleDispatchButton, handleDispatchModal } from "./dispatches.js";
 
 const enc = new TextEncoder();
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 0/O, 1/I karışmasın
@@ -13,6 +14,7 @@ export const COMMANDS = [
     options: [{ type: 3, name: "amac", description: "Kanalın amacı", required: true,
       choices: [{ name: "Kayıt onayları (#bot-kontrol)", value: "onay" }, { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" }] }] },
   ...ADMIN_COMMANDS,
+  ...DISPATCH_COMMANDS,
 ];
 const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id" };
 const regRoleKey = (regId) => `reg_role:${regId}`;
@@ -225,14 +227,10 @@ export async function decideRegistration(db, env, regId, decision, approverId, n
   let assignedRole = null;
   if (decision === "approve") {
     assignedRole = opts.role ?? (await getSelectedRole(db, reg.id));
-    if (!assignedRole?.id) {
-      return { ok: false, error: "Önce yukarıdaki menüden kişiye verilecek Discord rolünü seç." };
-    }
+    if (!assignedRole?.id) return { ok: false, error: "Önce yukarıdaki menüden kişiye verilecek Discord rolünü seç." };
     const existingMember = await db.prepare("SELECT status FROM members WHERE discord_id=? OR (discord_id IS NULL AND lower(discord_username)=?)")
       .bind(reg.discord_id, reg.discord_username).first();
-    if (existingMember?.status === "archived") {
-      return { ok: false, error: "Bu üye arşivlenmiş; önce arşivden çıkarılmalı." };
-    }
+    if (existingMember?.status === "archived") return { ok: false, error: "Bu üye arşivlenmiş; önce arşivden çıkarılmalı." };
     if (opts.rest && opts.guildId) {
       try {
         await opts.rest("PUT", `/guilds/${opts.guildId}/members/${reg.discord_id}/roles/${assignedRole.id}`);
@@ -274,7 +272,7 @@ async function cmdKayit(it, user, ctx) {
   try {
     const posted = await rest("POST", `/channels/${chan}/messages`, approvalMessage(c.reg));
     await db.prepare("UPDATE registrations SET approval_message_id=? WHERE id=?").bind(posted?.id ?? null, c.reg.id).run();
-  } catch (e) {
+  } catch {
     await db.prepare("UPDATE registrations SET status='awaiting_discord', discord_id=NULL, discord_display=NULL, expires_at=? WHERE id=?")
       .bind(plusMin(now(), CODE_TTL_MIN), c.reg.id).run();
     return reply("Kaydın yöneticiye iletilemedi (botun yönetim kanalına mesaj gönderme izni olmalı). Birazdan aynı kodla tekrar dene.");
@@ -321,11 +319,19 @@ export async function handleInteraction(it, ctx) {
   if (it.type === 2) {
     if (it.data?.name === "kayit") return cmdKayit(it, user, ctx);
     if (it.data?.name === "kanal-ayarla") return cmdKanal(it, user, ctx);
-    return handleAdminCommand(it, user, ctx);
+    const adm = await handleAdminCommand(it, user, ctx);
+    if (adm) return adm;
+    const disp = await handleDispatchCommand(it, user, ctx);
+    if (disp) return disp;
+    return reply("Bilinmeyen komut.");
   }
   if (it.type === 3) {
     const [ns, action, id] = String(it.data?.custom_id ?? "").split(":");
     if (ns === "reg") return btnRegistration(it, user, ctx, action, id);
+    if (ns === "disp") return handleDispatchButton(it, user, ctx, action, id);
+  }
+  if (it.type === 5) {
+    if (String(it.data?.custom_id ?? "").startsWith("disp_edit:")) return handleDispatchModal(it, user, ctx);
   }
   return reply("Desteklenmeyen etkileşim.");
 }
