@@ -7,7 +7,7 @@ input,button{font:inherit;padding:.5rem;width:100%;box-sizing:border-box}button{
 <h1>Kayıt testi</h1><p>Gerçek program yerine geçer. Bu sayfa yalnızca test içindir.</p>
 <label>Ad Soyad</label><input id="n" placeholder="Alex Smith">
 <label>Discord kullanıcı adı</label><input id="u" placeholder="yetmezbey">
-<label>Güncel teslimat sayacı (Oyunda /truckerlevels &gt; üstteki teslimat rakamı)</label><input id="c" inputmode="numeric" placeholder="1087">
+<label>TESLİMAT SAYISI (Oyunda /truckerlevels)</label><input id="c" inputmode="numeric" placeholder="1087">
 <button id="go">Kayıt başlat</button><div id="out" hidden></div>
 <script>
 const out=document.getElementById('out');const show=t=>{out.hidden=false;out.innerHTML=t};
