@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
   vehicle_code TEXT PRIMARY KEY,
   display_name TEXT NOT NULL UNIQUE,
   capacity_cartons INTEGER NOT NULL,
+  min_deliveries INTEGER NOT NULL DEFAULT 0,
   active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS companies (
@@ -69,6 +70,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
   vehicle_code TEXT NOT NULL REFERENCES vehicles(vehicle_code),
   company_id INTEGER REFERENCES companies(id),
   company_name_snapshot TEXT NOT NULL,
+  dispatch_type TEXT NOT NULL DEFAULT 'partner' CHECK (dispatch_type IN ('partner', 'free_market')),
   started_at TEXT NOT NULL,
   completed_at TEXT,
   loaded_cartons INTEGER,
@@ -108,9 +110,14 @@ INSERT OR IGNORE INTO ranks (name, position) VALUES
  ('Founder',1),('President',2),('Vice President',3),('Warehouse Manager',4),('Head Driver',5),
  ('Business Partner',6),('Chief Driver',7),('Driver',8),('GTA World Admin',9);
 
-INSERT OR IGNORE INTO vehicles (vehicle_code, display_name, capacity_cartons) VALUES
- ('imperial_ev', 'Imperial EV', 5),('jogger', 'Jogger', 8),('mule', 'Mule', 12),
- ('yankee', 'Yankee', 12),('benson', 'Benson', 15),('pounder', 'Pounder', 20),('phantom', 'Phantom', 30);
+INSERT OR IGNORE INTO vehicles (vehicle_code, display_name, capacity_cartons, min_deliveries) VALUES
+ ('imperial_ev', 'Imperial EV', 5, 0),
+ ('jogger', 'Jogger', 8, 25),
+ ('mule', 'Mule', 12, 100),
+ ('yankee', 'Yankee', 12, 100),
+ ('benson', 'Benson', 15, 250),
+ ('pounder', 'Pounder', 20, 500),
+ ('phantom', 'Phantom', 30, 1000);
 
 INSERT OR IGNORE INTO members (full_name, discord_username, status, created_at) VALUES
  ('Grace Smith','capclons','roster',datetime('now')),
