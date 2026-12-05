@@ -1,4 +1,3 @@
--- Velvet Driver API - veritabanı şeması (Cloudflare D1 / SQLite). Birden fazla kez çalıştırmak güvenlidir.
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT
 );
@@ -13,7 +12,7 @@ CREATE TABLE IF NOT EXISTS members (
   discord_id TEXT UNIQUE,
   rank_id INTEGER REFERENCES ranks(id),
   status TEXT NOT NULL DEFAULT 'roster' CHECK (status IN ('roster','active','archived')),
-  counter_baseline INTEGER,            -- kayıttaki teslimat sayacı (koli değil); istatistik bundan sonrasını sayar
+  counter_baseline INTEGER,
   created_at TEXT, activated_at TEXT, archived_at TEXT, archive_reason TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_member_username ON members(lower(discord_username)) WHERE discord_username IS NOT NULL;
@@ -38,20 +37,81 @@ CREATE TABLE IF NOT EXISTS registrations (
 CREATE TABLE IF NOT EXISTS devices (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   member_id INTEGER NOT NULL REFERENCES members(id),
-  token_hash TEXT NOT NULL UNIQUE,     -- anahtarın kendisi değil, SHA-256 özeti saklanır
+  token_hash TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT, app_version TEXT
 );
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, actor TEXT NOT NULL,
   action TEXT NOT NULL, target TEXT, details TEXT
 );
+CREATE TABLE IF NOT EXISTS vehicles (
+  vehicle_code TEXT PRIMARY KEY,
+  display_name TEXT NOT NULL UNIQUE,
+  capacity_cartons INTEGER NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS companies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL UNIQUE,
+  discord_channel_id TEXT UNIQUE,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'archived')),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS dispatches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dispatch_id TEXT NOT NULL UNIQUE,
+  source_message_hash TEXT UNIQUE,
+  member_id INTEGER NOT NULL REFERENCES members(id),
+  device_id INTEGER REFERENCES devices(id),
+  vehicle_code TEXT NOT NULL REFERENCES vehicles(vehicle_code),
+  company_id INTEGER REFERENCES companies(id),
+  company_name_snapshot TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  loaded_cartons INTEGER,
+  delivered_cartons INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  canceled_count INTEGER NOT NULL DEFAULT 0,
+  order_counter_start INTEGER,
+  order_counter_end INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('completed', 'canceled', 'incomplete', 'manual')),
+  verification TEXT NOT NULL DEFAULT 'needs_review' CHECK (verification IN ('corroborated', 'needs_review', 'approved', 'rejected', 'unknown')),
+  source_kind TEXT NOT NULL DEFAULT 'velvet_driver',
+  source_file_hash TEXT,
+  source_line_number INTEGER,
+  minimal_source_excerpt TEXT,
+  parser_version TEXT,
+  warnings TEXT,
+  approval_message_id TEXT,
+  partner_message_id TEXT,
+  decided_by TEXT,
+  decided_at TEXT,
+  received_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dispatches_member_time ON dispatches(member_id, completed_at);
+CREATE INDEX IF NOT EXISTS idx_dispatches_company_time ON dispatches(company_id, completed_at);
+CREATE TABLE IF NOT EXISTS dispatch_edits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  dispatch_id_fk INTEGER NOT NULL REFERENCES dispatches(id),
+  edited_by TEXT NOT NULL,
+  edited_at TEXT NOT NULL,
+  field_name TEXT NOT NULL,
+  old_value TEXT,
+  new_value TEXT,
+  reason TEXT
+);
 
--- Başlangıç rütbeleri (üstten alta)
 INSERT OR IGNORE INTO ranks (name, position) VALUES
  ('Founder',1),('President',2),('Vice President',3),('Warehouse Manager',4),('Head Driver',5),
  ('Business Partner',6),('Chief Driver',7),('Driver',8),('GTA World Admin',9);
 
--- Başlangıç kadrosu (henüz uygulamadan kayıt olmamış şoförler)
+INSERT OR IGNORE INTO vehicles (vehicle_code, display_name, capacity_cartons) VALUES
+ ('imperial_ev', 'Imperial EV', 5),('jogger', 'Jogger', 8),('mule', 'Mule', 12),
+ ('yankee', 'Yankee', 12),('benson', 'Benson', 15),('pounder', 'Pounder', 20),('phantom', 'Phantom', 30);
+
 INSERT OR IGNORE INTO members (full_name, discord_username, status, created_at) VALUES
  ('Grace Smith','capclons','roster',datetime('now')),
  ('Efraim Taariq','21yaman','roster',datetime('now')),
