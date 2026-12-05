@@ -137,7 +137,7 @@ export function approvalMessage(reg, decision = null, selectedRole = null) {
     fields: [
       { name: "Ad Soyad", value: reg.full_name, inline: true },
       { name: "Discord", value: `<@${reg.discord_id}> (@${reg.discord_username})`, inline: true },
-      { name: "Teslimat sayacı (Oyunda /truckerlevels > üstteki teslimat rakamı)", value: String(reg.claimed_counter), inline: true },
+      { name: "Teslimat Sayısı", value: String(reg.claimed_counter), inline: true },
     ],
     footer: { text: "İstatistikler bu sayaçtan sonraki koşularla başlar." },
   };
