@@ -71,7 +71,6 @@ public sealed class TruckingLogParser
 
     private DateOnly _currentDate;
     private TimeSpan? _lastTime;
-    private readonly HashSet<string> _seenLineKeys = new(StringComparer.Ordinal);
     private readonly HashSet<int> _seenCompletedCounters = new();
 
     public TruckingLogParser(DateOnly? initialDateTr = null)
@@ -106,7 +105,6 @@ public sealed class TruckingLogParser
         var time = new TimeSpan(hh, mm, ss);
         var body = m.Groups[4].Value.Trim();
 
-        // Yalnızca kamyonculuk operasyon satırları işlenir; özel sohbet / emote tutulmaz.
         TruckingEventKind? kind = null;
         int? orderCounter = null;
 
@@ -139,10 +137,6 @@ public sealed class TruckingLogParser
 
         if (kind is null) return null;
 
-        var timeText = $"{hh:00}:{mm:00}:{ss:00}";
-        var dedupKey = $"{_currentDate:yyyy-MM-dd}|{timeText}|{body}";
-        if (!_seenLineKeys.Add(dedupKey)) return null;
-
         if (orderCounter is int cnt && !_seenCompletedCounters.Add(cnt))
             return null;
 
@@ -152,6 +146,7 @@ public sealed class TruckingLogParser
         }
         _lastTime = time;
 
+        var timeText = $"{hh:00}:{mm:00}:{ss:00}";
         var localDt = _currentDate.ToDateTime(TimeOnly.FromTimeSpan(time));
         var dto = new DateTimeOffset(localDt, TrOffset).ToUniversalTime();
 
