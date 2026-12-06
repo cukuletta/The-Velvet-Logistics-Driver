@@ -89,8 +89,7 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
         var nextId = 1;
         var contexts = new ConcurrentDictionary<string, (int ContextId, string? SessionId)>();
         var pendingEvals = new ConcurrentDictionary<int, bool>();
-        var baselineCaptured = new ConcurrentDictionary<string, bool>();
-        var seenLines = new HashSet<string>(StringComparer.Ordinal);
+        var lastSnapshots = new ConcurrentDictionary<string, List<string>>();
 
         async Task SendCmdAsync(string method, object? @params = null, string? sessionId = null)
         {
@@ -185,16 +184,33 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                 if (string.IsNullOrEmpty(rawText)) continue;
 
                 var sessionKey = root.TryGetProperty("sessionId", out var sProp) ? (sProp.GetString() ?? "root") : "root";
-                var isFirstCapture = baselineCaptured.TryAdd(sessionKey, true);
-                ProcessDomText(rawText, seenLines, skipEmit: isFirstCapture);
+                ProcessDomText(sessionKey, rawText, lastSnapshots);
             }
         }
 
         await pollTask;
     }
 
-    private void ProcessDomText(string rawText, HashSet<string> seenLines, bool skipEmit)
+    private void ProcessDomText(string sessionKey, string rawText, ConcurrentDictionary<string, List<string>> lastSnapshots)
     {
+        var current = NormalizeLines(rawText);
+        if (!lastSnapshots.TryGetValue(sessionKey, out var prev))
+        {
+            lastSnapshots[sessionKey] = current;
+            return; // İlk açılışta eski mesajları sayma
+        }
+
+        var overlap = FindOverlapCount(prev, current);
+        for (int i = overlap; i < current.Count; i++)
+        {
+            OnNormalizedLine?.Invoke(current[i]);
+        }
+        lastSnapshots[sessionKey] = current;
+    }
+
+    private static List<string> NormalizeLines(string rawText)
+    {
+        var result = new List<string>();
         var lines = rawText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         string? pendingTime = null;
         foreach (var l in lines)
@@ -206,11 +222,10 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                 continue;
             }
 
-            string normalized;
             var tm = TimePrefixRegex.Match(l);
             if (tm.Success)
             {
-                normalized = $"[{tm.Groups[1].Value}] {tm.Groups[2].Value}";
+                result.Add($"[{tm.Groups[1].Value}] {tm.Groups[2].Value}");
                 pendingTime = null;
             }
             else if (l.Contains("KAMYONCU:", StringComparison.OrdinalIgnoreCase) ||
@@ -218,20 +233,35 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                      l.Contains("rotan", StringComparison.OrdinalIgnoreCase))
             {
                 var trTime = pendingTime ?? DateTimeOffset.UtcNow.ToOffset(TrOffset).ToString("HH:mm:ss");
-                normalized = $"[{trTime}] {l}";
+                result.Add($"[{trTime}] {l}");
                 pendingTime = null;
             }
             else
             {
                 pendingTime = null;
-                continue;
-            }
-
-            if (seenLines.Add(normalized) && !skipEmit)
-            {
-                OnNormalizedLine?.Invoke(normalized);
             }
         }
+        return result;
+    }
+
+    private static int FindOverlapCount(List<string> prev, List<string> curr)
+    {
+        int maxOverlap = Math.Min(prev.Count, curr.Count);
+        for (int k = maxOverlap; k >= 1; k--)
+        {
+            bool match = true;
+            int prevStart = prev.Count - k;
+            for (int i = 0; i < k; i++)
+            {
+                if (!string.Equals(prev[prevStart + i], curr[i], StringComparison.Ordinal))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return k;
+        }
+        return 0;
     }
 
     public async ValueTask DisposeAsync()
@@ -294,7 +324,7 @@ public sealed class FileLogWatcher : IDisposable
             try
             {
                 var target = ResolveTargetFile();
-                if (target is null)
+                if (string.IsNullOrEmpty(target))
                 {
                     OnStatusChanged?.Invoke("Log dosyası bekleniyor...");
                     await Task.Delay(2000, ct);
@@ -304,12 +334,12 @@ public sealed class FileLogWatcher : IDisposable
                 if (!string.Equals(target, currentFile, StringComparison.OrdinalIgnoreCase))
                 {
                     currentFile = target;
-                    offset = initialSeekDone ? 0 : new FileInfo(currentFile).Length;
+                    offset = initialSeekDone ? 0 : new FileInfo(target).Length;
                     initialSeekDone = true;
-                    OnStatusChanged?.Invoke($"Dosya izleniyor: {Path.GetFileName(currentFile)}");
+                    OnStatusChanged?.Invoke($"Dosya izleniyor: {Path.GetFileName(target)}");
                 }
 
-                using var fs = new FileStream(currentFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var fs = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
                 if (fs.Length < offset) offset = 0;
                 if (fs.Length > offset)
                 {
