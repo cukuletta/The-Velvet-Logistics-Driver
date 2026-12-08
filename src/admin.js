@@ -54,7 +54,7 @@ export const ADMIN_COMMANDS = [
     options: [{ type: 3, name: "sofor", description: "Cihazı iptal edilecek şoför", required: true, autocomplete: true }],
   },
   {
-    name: "soforler", type: 1, description: "Şoför kadrosunu listele",
+    name: "soforler", type: 1, description: "(Yönetim) Şoför kadrosunu listele",
     options: [{
       type: 3, name: "durum", description: "Filtre", required: false,
       choices: [
@@ -93,6 +93,8 @@ export const ADMIN_COMMANDS = [
     options: [
       { type: 3, name: "ad", description: "Örn: Torque Garage", required: true },
       { type: 7, name: "kanal", description: "İş ortağı kalıcı metin kanalı", required: true, channel_types: [0] },
+      { type: 6, name: "ortak_kullanici", description: "Partner yetkilisinin Discord hesabı (isteğe bağlı)", required: false },
+      { type: 8, name: "ortak_rolu", description: "Firmaya özel ayrı Discord rolü varsa (isteğe bağlı)", required: false },
       { type: 3, name: "isletme_sahibi", description: "İşletme sahibi adı (isteğe bağlı)", required: false },
       {
         type: 3, name: "komisyon_turu", description: "Komisyon türü (varsayılan: Yüzde)", required: false,
@@ -102,11 +104,13 @@ export const ADMIN_COMMANDS = [
     ],
   },
   {
-    name: "sirket-duzenle", type: 1, description: "(Sahip) İş ortağının sahip, komisyon veya kanal bilgilerini güncelle",
+    name: "sirket-duzenle", type: 1, description: "(Sahip) İş ortağının yetkili, komisyon veya kanal bilgilerini güncelle",
     options: [
       { type: 3, name: "sirket", description: "İş ortağı seç", required: true, autocomplete: true },
       { type: 3, name: "yeni_ad", description: "Yeni firma adı", required: false },
       { type: 7, name: "kanal", description: "Yeni kalıcı kanal", required: false, channel_types: [0] },
+      { type: 6, name: "ortak_kullanici", description: "Partner yetkilisinin Discord hesabı", required: false },
+      { type: 8, name: "ortak_rolu", description: "Firmaya özel ayrı Discord rolü", required: false },
       { type: 3, name: "isletme_sahibi", description: "İşletme sahibi adı", required: false },
       {
         type: 3, name: "komisyon_turu", description: "Komisyon türü", required: false,
@@ -291,7 +295,7 @@ async function cmdYoneticiler(it, user, ctx) {
       { name: "Sahip (Tam Yetki)", value: `<@${env.OWNER_DISCORD_ID}>` },
       { name: `Yönetim Yetkilileri (${rows.length}/${MAX_MANAGERS})`, value: list },
     ],
-  });
+  }, true);
 }
 
 async function cmdSoforEkle(it, user, ctx) {
@@ -533,6 +537,8 @@ async function cmdSirketEkle(it, user, ctx) {
   if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const name = String(opt(it, "ad") ?? "").trim().replace(/\s+/g, " ");
   const channelId = String(opt(it, "kanal") ?? "");
+  const partnerUserId = opt(it, "ortak_kullanici") ? String(opt(it, "ortak_kullanici")) : null;
+  const partnerRoleId = opt(it, "ortak_rolu") ? String(opt(it, "ortak_rolu")) : null;
   const ownerName = String(opt(it, "isletme_sahibi") ?? "").trim().slice(0, 60) || null;
   const commType = opt(it, "komisyon_turu") ?? "percent";
   const commVal = opt(it, "komisyon") ?? 0;
@@ -546,9 +552,12 @@ async function cmdSirketEkle(it, user, ctx) {
   const dupChan = await db.prepare("SELECT name FROM companies WHERE discord_channel_id=?").bind(channelId).first();
   if (dupChan) return reply(`<#${channelId}> kanalı zaten **${dupChan.name}** firmasına bağlı.`);
 
-  await db.prepare("INSERT INTO companies (code, name, discord_channel_id, owner_name, commission_type, commission_value, status, created_by, created_at) VALUES (?,?,?,?,?,?,'active',?,?)")
-    .bind(code, name, channelId, ownerName, commType, commVal, String(user.id), now().toISOString()).run();
-  await audit(db, now(), user.id, "company_add", code, { name, channel_id: channelId, ownerName, commType, commVal });
+  const ins = await db.prepare("INSERT INTO companies (code, name, discord_channel_id, partner_role_id, owner_name, commission_type, commission_value, status, created_by, created_at) VALUES (?,?,?,?,?,?,?,'active',?,?)")
+    .bind(code, name, channelId, partnerRoleId, ownerName, commType, commVal, String(user.id), now().toISOString()).run();
+  if (partnerUserId) {
+    await setSetting(db, now(), `company_partner_user:${ins.meta.last_row_id}`, partnerUserId);
+  }
+  await audit(db, now(), user.id, "company_add", code, { name, channel_id: channelId, partnerUserId, partnerRoleId, ownerName, commType, commVal });
   const commTxt = commType === "per_carton" ? `$${commVal}/koli` : `%${commVal}`;
   return reply(`**${name}** iş ortağı olarak eklendi (<#${channelId}> • Komisyon: ${commTxt}) ✅`);
 }
@@ -561,16 +570,19 @@ async function cmdSirketDuzenle(it, user, ctx) {
 
   const newNameRaw = opt(it, "yeni_ad");
   const newChannel = opt(it, "kanal") ? String(opt(it, "kanal")) : null;
+  const newPartnerUser = opt(it, "ortak_kullanici") ? String(opt(it, "ortak_kullanici")) : null;
+  const newPartnerRole = opt(it, "ortak_rolu") ? String(opt(it, "ortak_rolu")) : null;
   const newOwner = opt(it, "isletme_sahibi");
   const newCommType = opt(it, "komisyon_turu");
   const newCommVal = opt(it, "komisyon");
 
-  if (!newNameRaw && !newChannel && newOwner === undefined && !newCommType && newCommVal === undefined)
+  if (!newNameRaw && !newChannel && !newPartnerUser && !newPartnerRole && newOwner === undefined && !newCommType && newCommVal === undefined)
     return reply("Güncellemek için en az bir alan seç.");
 
   const name = newNameRaw ? String(newNameRaw).trim().replace(/\s+/g, " ") : comp.name;
   const code = newNameRaw ? slugCode(name) : comp.code;
   const channelId = newChannel ?? comp.discord_channel_id;
+  const partnerRoleId = newPartnerRole ?? comp.partner_role_id;
   const ownerName = newOwner !== undefined ? (String(newOwner).trim().slice(0, 60) || null) : comp.owner_name;
   const commType = newCommType ?? comp.commission_type ?? "percent";
   const commVal = newCommVal !== undefined ? newCommVal : (comp.commission_value ?? 0);
@@ -582,9 +594,12 @@ async function cmdSirketDuzenle(it, user, ctx) {
     if (dupChan) return reply(`<#${newChannel}> kanalı zaten **${dupChan.name}** firmasına bağlı.`);
   }
 
-  await db.prepare("UPDATE companies SET code=?, name=?, discord_channel_id=?, owner_name=?, commission_type=?, commission_value=? WHERE id=?")
-    .bind(code, name, channelId, ownerName, commType, commVal, comp.id).run();
-  await audit(db, now(), user.id, "company_edit", code, { name, channelId, ownerName, commType, commVal });
+  await db.prepare("UPDATE companies SET code=?, name=?, discord_channel_id=?, partner_role_id=?, owner_name=?, commission_type=?, commission_value=? WHERE id=?")
+    .bind(code, name, channelId, partnerRoleId, ownerName, commType, commVal, comp.id).run();
+  if (newPartnerUser) {
+    await setSetting(db, now(), `company_partner_user:${comp.id}`, newPartnerUser);
+  }
+  await audit(db, now(), user.id, "company_edit", code, { name, channelId, newPartnerUser, partnerRoleId, ownerName, commType, commVal });
   const commTxt = commType === "per_carton" ? `$${commVal}/koli` : `%${commVal}`;
   return reply(`**${name}** güncellendi ✅ (Sahip: ${ownerName ?? "-"} • Komisyon: ${commTxt})`);
 }
@@ -610,7 +625,7 @@ async function cmdSirketAktiflestir(it, user, ctx) {
 }
 
 async function cmdSirketler(it, user, ctx) {
-  const rows = (await ctx.db.prepare("SELECT name, discord_channel_id, owner_name, commission_type, commission_value FROM companies WHERE status='active' ORDER BY name ASC").all()).results;
+  const rows = (await ctx.db.prepare("SELECT name, discord_channel_id, partner_role_id, owner_name, commission_type, commission_value FROM companies WHERE status='active' ORDER BY name ASC").all()).results;
   const lines = rows.map((c) => {
     const comm = c.commission_value ? (c.commission_type === "per_carton" ? ` • $${c.commission_value}/koli` : ` • %${c.commission_value}`) : "";
     const owner = c.owner_name ? ` (${c.owner_name})` : "";
