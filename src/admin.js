@@ -96,10 +96,31 @@ export const ADMIN_COMMANDS = [
     ],
   },
   {
-    name: "sirket-tamamla", type: 1, description: "(Sahip) İş ortağı sevkiyatını tamamlandı işaretle",
-    options: [{ type: 3, name: "sirket", description: "Tamamlanan iş ortağı", required: true, autocomplete: true }],
+    name: "sirket-arsivle", type: 1, description: "(Sahip) Kapanan/ayrılan iş ortağını uygulamadan kaldır",
+    options: [{ type: 3, name: "sirket", description: "Arşivlenecek iş ortağı", required: true, autocomplete: true }],
   },
-  { name: "sirketler", type: 1, description: "Kayıtlı iş ortaklarını ve kanallarını listele" },
+  {
+    name: "sirket-aktiflestir", type: 1, description: "(Sahip) Arşivlenmiş iş ortağını tekrar aktifleştir",
+    options: [{ type: 3, name: "sirket", description: "Aktifleştirilecek iş ortağı", required: true, autocomplete: true }],
+  },
+  {
+    name: "sevkiyat-tamamla", type: 1, description: "(Sahip) Firma kanalını Tamamlanmış Sevkiyatlar'a taşı (uygulamada açık kalır)",
+    options: [{ type: 3, name: "sirket", description: "İş ortağı seç", required: true, autocomplete: true }],
+  },
+  {
+    name: "sevkiyat-ac", type: 1, description: "(Sahip) Firma kanalını Aktif Sevkiyatlar'a taşı",
+    options: [{ type: 3, name: "sirket", description: "İş ortağı seç", required: true, autocomplete: true }],
+  },
+  {
+    name: "sirketler", type: 1, description: "Kayıtlı iş ortaklarını ve kanallarını listele",
+    options: [{
+      type: 3, name: "durum", description: "Filtre", required: false,
+      choices: [
+        { name: "Aktif İş Ortakları", value: "active" },
+        { name: "Arşivlenmiş İş Ortakları", value: "archived" },
+      ],
+    }],
+  },
   {
     name: "kategori-ayarla", type: 1, description: "(Sahip) Aktif / Tamamlanmış Sevkiyatlar kategorisini tanımla",
     options: [
@@ -175,10 +196,10 @@ async function findRank(db, input) {
   return db.prepare("SELECT * FROM ranks WHERE lower(name)=lower(?) AND archived=0").bind(q).first();
 }
 
-async function findCompany(db, input, onlyActive = true) {
+async function findCompany(db, input, status = "active") {
   const q = String(input ?? "").trim();
   if (!q) return null;
-  const cond = onlyActive ? "status='active'" : "status!='archived'";
+  const cond = status === "archived" ? "status='archived'" : "status!='archived'";
   if (/^\d+$/.test(q)) return db.prepare(`SELECT * FROM companies WHERE id=? AND ${cond}`).bind(Number(q)).first();
   return db.prepare(`SELECT * FROM companies WHERE ${cond} AND (lower(name)=lower(?) OR code=?)`).bind(q, slugCode(q)).first();
 }
@@ -206,7 +227,8 @@ export async function handleAutocomplete(it, ctx) {
     return { type: 8, data: { choices: rows.map((r) => ({ name: `${r.position}. ${r.name}`.slice(0, 100), value: String(r.id) })) } };
   }
   if (focused.name === "sirket") {
-    const rows = (await db.prepare("SELECT id, name FROM companies WHERE status='active' AND (lower(name) LIKE ? OR code LIKE ?) ORDER BY name LIMIT 25")
+    const cond = cmdName === "sirket-aktiflestir" ? "status='archived'" : "status!='archived'";
+    const rows = (await db.prepare(`SELECT id, name FROM companies WHERE ${cond} AND (lower(name) LIKE ? OR code LIKE ?) ORDER BY name LIMIT 25`)
       .bind(`%${q}%`, `%${q}%`).all()).results;
     return { type: 8, data: { choices: rows.map((c) => ({ name: c.name.slice(0, 100), value: String(c.id) })) } };
   }
@@ -370,7 +392,7 @@ async function cmdSoforArsivle(it, user, ctx) {
   await db.prepare("UPDATE members SET status='archived', archived_at=?, archive_reason=? WHERE id=?").bind(iso, reason, found.member.id).run();
   await db.prepare("UPDATE devices SET revoked_at=? WHERE member_id=? AND revoked_at IS NULL").bind(iso, found.member.id).run();
   await audit(db, now(), user.id, "member_archive", `member:${found.member.id}`, { reason });
-  return reply(`**${found.member.full_name}** arşivlendi ✅ (Geçmiş teslimat kayıtları korundu.)`);
+  return reply(`**${found.member.full_name}** arşivlendi ✅ (Aktif listelerden ve raporlardan kaldırıldı, geçmiş kayıtlar korundu.)`);
 }
 
 async function cmdSoforAktiflestir(it, user, ctx) {
@@ -504,51 +526,72 @@ async function cmdSirketEkle(it, user, ctx) {
   if (name.length < 2 || name.length > 60 || !code) return reply("Geçerli bir iş ortağı adı yaz (2-60 karakter).");
   if (!channelId) return reply("Kanal seçilmedi.");
 
-  const dupName = await db.prepare("SELECT id, name FROM companies WHERE code=? OR lower(name)=lower(?)").bind(code, name).first();
-  if (dupName) return reply(`**${dupName.name}** zaten kayıtlı.`);
-  const dupChan = await db.prepare("SELECT name FROM companies WHERE discord_channel_id=?").bind(channelId).first();
+  const dupName = await db.prepare("SELECT id, name, status FROM companies WHERE code=? OR lower(name)=lower(?)").bind(code, name).first();
+  if (dupName && dupName.status !== "archived") return reply(`**${dupName.name}** zaten kayıtlı.`);
+  const dupChan = await db.prepare("SELECT id, name FROM companies WHERE discord_channel_id=? AND status!='archived'").bind(channelId).first();
   if (dupChan) return reply(`<#${channelId}> kanalı zaten **${dupChan.name}** firmasına bağlı.`);
 
-  await db.prepare("INSERT INTO companies (code, name, discord_channel_id, status, created_by, created_at) VALUES (?,?,?,'active',?,?)")
-    .bind(code, name, channelId, String(user.id), now().toISOString()).run();
+  if (dupName && dupName.status === "archived") {
+    await db.prepare("UPDATE companies SET name=?, discord_channel_id=?, status='active', completed_at=NULL WHERE id=?")
+      .bind(name, channelId, dupName.id).run();
+  } else {
+    await db.prepare("INSERT INTO companies (code, name, discord_channel_id, status, created_by, created_at) VALUES (?,?,?,'active',?,?)")
+      .bind(code, name, channelId, String(user.id), now().toISOString()).run();
+  }
   await audit(db, now(), user.id, "company_add", code, { name, channel_id: channelId });
   return reply(`**${name}** iş ortağı olarak eklendi ve <#${channelId}> kanalına bağlandı ✅`);
 }
 
-async function cmdSirketTamamla(it, user, ctx) {
+async function cmdSirketArsivle(it, user, ctx) {
+  const { db, env, now } = ctx;
+  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  const company = await findCompany(db, opt(it, "sirket"), "active");
+  if (!company) return reply("Aktif iş ortağı bulunamadı.");
+  await db.prepare("UPDATE companies SET status='archived' WHERE id=?").bind(company.id).run();
+  await audit(db, now(), user.id, "company_archive", company.code, { name: company.name });
+  return reply(`**${company.name}** arşivlendi ✅ (Şoför uygulamasından ve aktif listeden kaldırıldı; geçmiş teslimatlar korundu.)`);
+}
+
+async function cmdSirketAktiflestir(it, user, ctx) {
+  const { db, env, now } = ctx;
+  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  const company = await findCompany(db, opt(it, "sirket"), "archived");
+  if (!company) return reply("Arşivlenmiş iş ortağı bulunamadı.");
+  await db.prepare("UPDATE companies SET status='active', completed_at=NULL WHERE id=?").bind(company.id).run();
+  await audit(db, now(), user.id, "company_unarchive", company.code, { name: company.name });
+  return reply(`**${company.name}** tekrar aktif iş ortağı yapıldı ✅`);
+}
+
+async function cmdSevkiyatKanalTasi(it, user, ctx, targetStatus) {
   const { db, env, rest, now } = ctx;
   if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
-  const company = await findCompany(db, opt(it, "sirket"), true);
-  if (!company) return reply("Aktif iş ortağı bulunamadı.");
+  const company = await findCompany(db, opt(it, "sirket"), "active");
+  if (!company) return reply("İş ortağı bulunamadı.");
+  if (!company.discord_channel_id) return reply(`**${company.name}** için tanımlı Discord kanalı yok.`);
 
-  const iso = now().toISOString();
-  await db.prepare("UPDATE companies SET status='completed', completed_at=? WHERE id=?").bind(iso, company.id).run();
-  await audit(db, now(), user.id, "company_complete", company.code, { name: company.name });
+  const settingKey = targetStatus === "completed" ? "completed_category_id" : "active_category_id";
+  const label = targetStatus === "completed" ? "Tamamlanmış Sevkiyatlar" : "Aktif Sevkiyatlar";
+  const catId = await getSetting(db, settingKey);
+  if (!catId) return reply(`Önce **/kategori-ayarla** ile "${label}" kategorisini tanımlamalısın.`);
 
-  let moveNote = "";
-  const completedCat = await getSetting(db, "completed_category_id");
-  if (completedCat && company.discord_channel_id) {
-    try {
-      await rest("PATCH", `/channels/${company.discord_channel_id}`, { parent_id: completedCat });
-      moveNote = " Kanal Tamamlanmış Sevkiyatlar kategorisine taşındı.";
-    } catch {
-      moveNote = " (Not: Kanal taşınamadı — botun 'Kanalları Yönet' iznini kontrol et.)";
-    }
+  try {
+    await rest("PATCH", `/channels/${company.discord_channel_id}`, { parent_id: catId });
+    await audit(db, now(), user.id, `channel_move_${targetStatus}`, company.code, { channel_id: company.discord_channel_id, category_id: catId });
+    return reply(`<#${company.discord_channel_id}> kanalı **${label}** kategorisine taşındı ✅ (Firma şoför uygulamasında aktif kalmaya devam eder.)`);
+  } catch {
+    return reply("Kanal taşınamadı! Botun Discord'da 'Kanalları Yönet' izni olduğundan emin ol.");
   }
-  return reply(`**${company.name}** sevkiyatı tamamlandı olarak işaretlendi ✅${moveNote}`);
 }
 
 async function cmdSirketler(it, user, ctx) {
-  const rows = (await ctx.db.prepare("SELECT name, discord_channel_id, status FROM companies WHERE status!='archived' ORDER BY status ASC, name ASC").all()).results;
-  const active = rows.filter((c) => c.status === "active").map((c) => `🟢 **${c.name}** → ${c.discord_channel_id ? `<#${c.discord_channel_id}>` : "-"}`);
-  const done = rows.filter((c) => c.status === "completed").map((c) => `✅ **${c.name}** → ${c.discord_channel_id ? `<#${c.discord_channel_id}>` : "-"}`);
+  const durum = opt(it, "durum") ?? "active";
+  const where = durum === "archived" ? "status='archived'" : "status!='archived'";
+  const rows = (await ctx.db.prepare(`SELECT name, discord_channel_id FROM companies WHERE ${where} ORDER BY name ASC`).all()).results;
+  const lines = rows.map((c) => `${durum === "archived" ? "📦" : "🟢"} **${c.name}** → ${c.discord_channel_id ? `<#${c.discord_channel_id}>` : "-"}`);
   return replyEmbed({
-    title: "İş Ortakları",
-    color: 0x2ecc71,
-    fields: [
-      { name: `Aktif İş Ortakları (${active.length})`, value: active.length ? active.join("\n").slice(0, 1000) : "Henüz eklenmemiş (/sirket-ekle ile ekle)." },
-      ...(done.length ? [{ name: `Tamamlanmış Sevkiyatlar (${done.length})`, value: done.join("\n").slice(0, 1000) }] : []),
-    ],
+    title: durum === "archived" ? `Arşivlenmiş İş Ortakları (${rows.length})` : `Aktif İş Ortakları (${rows.length})`,
+    description: lines.length ? lines.join("\n").slice(0, 3900) : "Bu listede iş ortağı bulunmuyor.",
+    color: durum === "archived" ? 0x95a5a6 : 0x2ecc71,
   });
 }
 
@@ -583,7 +626,10 @@ export async function handleAdminCommand(it, user, ctx) {
     case "arac-ekle": return cmdAracEkle(it, user, ctx);
     case "arac-kaldir": return cmdAracKaldir(it, user, ctx);
     case "sirket-ekle": return cmdSirketEkle(it, user, ctx);
-    case "sirket-tamamla": return cmdSirketTamamla(it, user, ctx);
+    case "sirket-arsivle": return cmdSirketArsivle(it, user, ctx);
+    case "sirket-aktiflestir": return cmdSirketAktiflestir(it, user, ctx);
+    case "sevkiyat-tamamla": return cmdSevkiyatKanalTasi(it, user, ctx, "completed");
+    case "sevkiyat-ac": return cmdSevkiyatKanalTasi(it, user, ctx, "active");
     case "sirketler": return cmdSirketler(it, user, ctx);
     case "kategori-ayarla": return cmdKategoriAyarla(it, user, ctx);
     default: return null;
