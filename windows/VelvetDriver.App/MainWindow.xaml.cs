@@ -1,5 +1,8 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using VelvetDriver.Core;
 
@@ -8,6 +11,7 @@ namespace VelvetDriver.App;
 public partial class MainWindow : Window
 {
     private readonly ApiClient _api = new(StorageService.ApiBaseUrl);
+    private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private StoredProfile? _profile;
     private DeviceConfigResponse? _config;
     private CancellationTokenSource? _regPollCts;
@@ -27,11 +31,34 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         StoragePathText.Text = $"Yerel veri klasörü: {StorageService.DataDirectory}";
+        UpdateClock();
+        _clockTimer.Tick += (_, _) => UpdateClock();
+        _clockTimer.Start();
         Loaded += MainWindow_Loaded;
+    }
+
+    private void UpdateClock()
+    {
+        var tr = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(3));
+        EldClockText.Text = $"{tr:dd.MM.yyyy • HH:mm:ss} TR";
+    }
+
+    private void LoadLogos()
+    {
+        try
+        {
+            var bmp = new BitmapImage(new Uri("pack://application:,,,/Assets/logo.png", UriKind.Absolute));
+            LogoBgImage.Source = bmp;
+            RegLogoImage.Source = bmp;
+            HeaderLogoImage.Source = bmp;
+            Icon = bmp;
+        }
+        catch { }
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
+        LoadLogos();
         var prefs = StorageService.LoadPrefs();
         if (prefs.SourceMode == "file") SourceFileRadio.IsChecked = true;
         if (!string.IsNullOrWhiteSpace(prefs.LogPath)) LogPathBox.Text = prefs.LogPath;
@@ -53,16 +80,32 @@ public partial class MainWindow : Window
         RegistrationPanel.Visibility = Visibility.Visible;
         RegCodeCard.Visibility = Visibility.Collapsed;
         RegStartBtn.IsEnabled = true;
+        SetBezelStatus(false);
     }
 
     private async Task EnterMainScreenAsync()
     {
         RegistrationPanel.Visibility = Visibility.Collapsed;
         MainPanel.Visibility = Visibility.Visible;
+        SetBezelStatus(false);
         UpdateOutboxButton();
         await RefreshConfigAsync();
         await RefreshStatsAsync();
         await TryFlushOutboxAsync(silent: true);
+    }
+
+    private void SetBezelStatus(bool recording)
+    {
+        if (recording)
+        {
+            BezelStatusDot.Fill = new SolidColorBrush(Color.FromRgb(239, 68, 68));
+            BezelStatusText.Text = "VELVET ELD • SÜRÜŞ KAYDI AKTİF";
+        }
+        else
+        {
+            BezelStatusDot.Fill = new SolidColorBrush(Color.FromRgb(34, 197, 94));
+            BezelStatusText.Text = "VELVET ELD • SİSTEM HAZIR";
+        }
     }
 
     // ---------------------------------------------------------------- Kayıt Akışı
@@ -322,6 +365,7 @@ public partial class MainWindow : Window
         }
 
         _tripRunning = true;
+        SetBezelStatus(true);
         StartTripBtn.IsEnabled = false;
         StopTripBtn.IsEnabled = true;
         VehicleCombo.IsEnabled = false;
@@ -355,6 +399,7 @@ public partial class MainWindow : Window
 
         await StopWatchersAsync();
         _tripRunning = false;
+        SetBezelStatus(false);
         StartTripBtn.IsEnabled = true;
         StopTripBtn.IsEnabled = false;
         VehicleCombo.IsEnabled = true;
@@ -426,7 +471,7 @@ public partial class MainWindow : Window
             dtype = "free_market";
         }
 
-        var dlg = new OpenFileDialog { Title = "Test edilecek .txt log dosyasını seç", Filter = "Metin Dosyası (*.txt)|*.txt" };
+        var dlg = new OpenFileDialog { Title = "Gönderilecek .txt log dosyasını seç", Filter = "Metin Dosyası (*.txt)|*.txt" };
         if (dlg.ShowDialog() != true) return;
 
         var parser = new TruckingLogParser();
@@ -447,17 +492,17 @@ public partial class MainWindow : Window
         var sum = tracker.BuildSummary();
         if (sum.CompletedRuns == 0 && sum.CanceledRuns == 0)
         {
-            MessageBox.Show("Dosyada kamyonculuk satırı bulunamadı.", "Test Sonucu", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("Dosyada kamyonculuk satırı bulunamadı.", "Sonuç", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         var ask = MessageBox.Show(
-            $"Dosya Analizi Tamamlandı:\n" +
+            $"Dosya Analizi:\n" +
             $"• Tamamlanan Koşu: {sum.CompletedRuns} | İptal: {sum.CanceledRuns}\n" +
             $"• Yüklenen / Teslim: {sum.LoadedCartons} / {sum.DeliveredCartons} koli\n" +
             $"• Sayaç: {sum.OrderCounterStart?.ToString() ?? "-"} → {sum.OrderCounterEnd?.ToString() ?? "-"}\n\n" +
-            $"Bu test kaydını #sevkiyat-logları kanalına göndermek ister misin?",
-            "Log Testi",
+            $"Bu kaydı #sevkiyat-logları kanalına göndermek ister misin?",
+            ".txt Log Gönderimi",
             MessageBoxButton.YesNo,
             MessageBoxImage.Question);
 
@@ -467,7 +512,7 @@ public partial class MainWindow : Window
             _tripDispatchType = dtype;
             _tripCompanyId = compId;
             _tripDestinationName = destName;
-            _tripSourceKind = "velvet_driver_test_file";
+            _tripSourceKind = "velvet_driver_txt_upload";
             await SendOrQueueDispatchAsync(BuildDispatchRequest(sum));
         }
     }
@@ -490,7 +535,7 @@ public partial class MainWindow : Window
         sum.Status,
         _tripSourceKind,
         sum.MinimalSourceExcerpt,
-        "1.0.0"
+        "1.1.0"
     );
 
     private async Task SendOrQueueDispatchAsync(DispatchSubmitRequest req)
@@ -583,6 +628,7 @@ public partial class MainWindow : Window
 
     protected override async void OnClosed(EventArgs e)
     {
+        _clockTimer.Stop();
         _regPollCts?.Cancel();
         await StopWatchersAsync();
         base.OnClosed(e);
