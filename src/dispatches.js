@@ -1,6 +1,8 @@
 // Sevkiyat alma API'si, serbest piyasa desteği, #sevkiyat-logları onay/düzenleme ve raporlama.
+import { linkApprovedDispatchToOrder } from "./orders.js";
+
 const enc = new TextEncoder();
-const TR_OFFSET_MS = 3 * 3600 * 1000; // Europe/Istanbul sabit UTC+3
+const TR_OFFSET_MS = 3 * 3600 * 1000;
 
 const PERIOD_CHOICES = [
   { name: "Haftalık (Bu hafta Pzt-Paz)", value: "haftalik" },
@@ -406,7 +408,7 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
     try {
       const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: company?.discord_channel_id }));
       await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
-    } catch { /* kanal izni yoksa kayıt DB'de saklanır */ }
+    } catch { }
   }
 
   return { status: 201, body: { id, duplicate: false, verification, warnings } };
@@ -457,13 +459,16 @@ export async function handleDispatchButton(it, user, ctx, action, id) {
   if (upd.meta.changes !== 1) return reply("Bu kayıt başka biri tarafından karara bağlandı.");
 
   let footerNote;
-  if (state === "approved" && d.dispatch_type === "partner" && d.company_channel_id && rest) {
-    try {
-      const sent = await rest("POST", `/channels/${d.company_channel_id}/messages`, partnerChannelMessage(d));
-      await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, d.id).run();
-    } catch {
-      footerNote = "⚠️ Onaylandı fakat iş ortağı kanalına mesaj gönderilemedi (kanal iznini kontrol et).";
+  if (state === "approved") {
+    if (d.dispatch_type === "partner" && d.company_channel_id && rest) {
+      try {
+        const sent = await rest("POST", `/channels/${d.company_channel_id}/messages`, partnerChannelMessage(d));
+        await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, d.id).run();
+      } catch {
+        footerNote = "⚠️ Onaylandı fakat iş ortağı kanalına mesaj gönderilemedi (kanal iznini kontrol et).";
+      }
     }
+    await linkApprovedDispatchToOrder(db, rest, d);
   }
   await audit(db, at, user.id, `dispatch_${state}`, `dispatch:${d.id}`, { dispatch_type: d.dispatch_type, cartons: d.delivered_cartons });
   const updated = await loadDispatchView(db, d.id);
