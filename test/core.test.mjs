@@ -215,8 +215,9 @@ test("serbest piyasa sevkiyatı, rapor formatı, Excel CSV ve cihaz iptali", asy
 
   const csvResp = await handleInteraction(cmd("rapor-indir", [{ name: "donem", value: "haftalik" }], user(OWNER, "o")), c.ctx);
   assert.ok(csvResp instanceof FormData);
-  const csvText = await csvResp.get("files[0]").text();
-  assert.ok(csvText.startsWith("\uFEFF"));
+  const csvFile = csvResp.get("files[0]");
+  assert.deepEqual([...new Uint8Array(await csvFile.arrayBuffer()).slice(0, 3)], [0xef, 0xbb, 0xbf]);
+  const csvText = await csvFile.text();
   assert.match(csvText, /24\/7 Market/);
 
   await handleInteraction(cmd("cihaz-iptal", [{ name: "sofor", value: "Mert Demir" }], user(OWNER, "o")), c.ctx);
