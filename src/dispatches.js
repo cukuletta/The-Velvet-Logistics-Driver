@@ -14,7 +14,7 @@ const PERIOD_CHOICES = [
 
 export const DISPATCH_COMMANDS = [
   {
-    name: "rapor", type: 1, description: "Şoför performans raporunu görüntüle",
+    name: "rapor", type: 1, description: "(Yönetim) Şoför performans raporunu görüntüle",
     options: [{ type: 3, name: "donem", description: "Rapor dönemi", required: true, choices: PERIOD_CHOICES }],
   },
   {
@@ -22,10 +22,10 @@ export const DISPATCH_COMMANDS = [
     options: [{ type: 3, name: "donem", description: "Rapor dönemi", required: true, choices: PERIOD_CHOICES }],
   },
   {
-    name: "sofor", type: 1, description: "Seçilen şoförün performans detayını göster",
+    name: "sofor", type: 1, description: "(Yönetim) Seçilen şoförün performans detayını göster",
     options: [{ type: 3, name: "sofor", description: "Şoför seç", required: true, autocomplete: true }],
   },
-  { name: "son-teslimatlar", type: 1, description: "Tüm şoförlerin en son onaylı teslimatını listele" },
+  { name: "son-teslimatlar", type: 1, description: "(Yönetim) Tüm şoförlerin en son onaylı teslimatını listele" },
   { name: "veri-durumu", type: 1, description: "(Yönetim) Sevkiyat doğrulama ve veri kapsama özeti" },
   { name: "teslimat-inceleme", type: 1, description: "(Yönetim) Onay/inceleme bekleyen sevkiyatları listele" },
 ];
@@ -460,15 +460,16 @@ export async function handleDispatchButton(it, user, ctx, action, id) {
 
   let footerNote;
   if (state === "approved") {
-    if (d.dispatch_type === "partner" && d.company_channel_id && rest) {
+    const orderChannelId = await linkApprovedDispatchToOrder(db, rest, d);
+    const targetChannelId = orderChannelId ?? d.company_channel_id;
+    if (d.dispatch_type === "partner" && targetChannelId && rest) {
       try {
-        const sent = await rest("POST", `/channels/${d.company_channel_id}/messages`, partnerChannelMessage(d));
+        const sent = await rest("POST", `/channels/${targetChannelId}/messages`, partnerChannelMessage(d));
         await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, d.id).run();
       } catch {
-        footerNote = "⚠️ Onaylandı fakat iş ortağı kanalına mesaj gönderilemedi (kanal iznini kontrol et).";
+        footerNote = "⚠️ Onaylandı fakat sevkiyat/iş ortağı kanalına mesaj gönderilemedi (kanal iznini kontrol et).";
       }
     }
-    await linkApprovedDispatchToOrder(db, rest, d);
   }
   await audit(db, at, user.id, `dispatch_${state}`, `dispatch:${d.id}`, { dispatch_type: d.dispatch_type, cartons: d.delivered_cartons });
   const updated = await loadDispatchView(db, d.id);
@@ -619,7 +620,7 @@ async function cmdRaporIndir(it, user, ctx) {
     type: 4,
     data: {
       content: `📊 **${range.title}** (${rows.length} kayıt) Excel uyumlu CSV olarak hazırlandı.`,
-      flags: 64,
+      flags: 0,
       attachments: [{ id: 0, filename }],
     },
   }));
