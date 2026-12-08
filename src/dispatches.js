@@ -31,7 +31,7 @@ export const DISPATCH_COMMANDS = [
 ];
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
-const replyEmbed = (embed, ephemeral = true) => ({ type: 4, data: { embeds: [embed], flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
+const replyEmbed = (embed, ephemeral = false) => ({ type: 4, data: { embeds: [embed], flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
 const opt = (it, name) => it.data?.options?.find((o) => o.name === name)?.value;
 const isOwner = (env, id) => String(id) === String(env.OWNER_DISCORD_ID);
 
@@ -530,7 +530,8 @@ export async function handleDispatchModal(it, user, ctx) {
 
 // ---------------------------------------------------------------- Raporlar & Sorgular
 async function cmdRapor(it, user, ctx) {
-  const { db, now } = ctx;
+  const { db, env, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
   const donem = opt(it, "donem") ?? "haftalik";
   const range = getPeriodRange(donem, now());
   const drivers = (await db.prepare("SELECT id, full_name FROM members WHERE status!='archived' ORDER BY full_name ASC").all()).results;
@@ -627,7 +628,8 @@ async function cmdRaporIndir(it, user, ctx) {
 }
 
 async function cmdSoforDetay(it, user, ctx) {
-  const { db, now } = ctx;
+  const { db, env, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
   const q = String(opt(it, "sofor") ?? "").trim();
   const m = /^\d+$/.test(q)
     ? await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE m.id=?").bind(Number(q)).first()
@@ -667,7 +669,8 @@ async function cmdSoforDetay(it, user, ctx) {
 }
 
 async function cmdSonTeslimatlar(it, user, ctx) {
-  const { db } = ctx;
+  const { db, env } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
   const drivers = (await db.prepare("SELECT id, full_name FROM members WHERE status!='archived' ORDER BY full_name ASC").all()).results;
   const lastRows = (await db.prepare(`
     SELECT d.member_id, d.company_name_snapshot, d.dispatch_type, d.delivered_cartons, d.started_at, d.completed_at
