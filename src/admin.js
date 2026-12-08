@@ -140,7 +140,7 @@ export const ADMIN_COMMANDS = [
 ];
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
-const replyEmbed = (embed, ephemeral = true) => ({ type: 4, data: { embeds: [embed], flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
+const replyEmbed = (embed, ephemeral = false) => ({ type: 4, data: { embeds: [embed], flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
 const opt = (it, name) => it.data?.options?.find((o) => o.name === name)?.value;
 const normUsername = (s) => String(s ?? "").trim().replace(/^@/, "").toLowerCase();
 const isOwner = (env, id) => String(id) === String(env.OWNER_DISCORD_ID);
