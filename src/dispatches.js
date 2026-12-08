@@ -125,14 +125,20 @@ async function authenticateDevice(db, request) {
 }
 
 export async function getDriverCurrentCounter(db, memberId, counterBaseline) {
-  const row = await db.prepare(`
-    SELECT MAX(order_counter_end) AS max_end, COALESCE(SUM(run_count), 0) AS total_runs
+  const maxRow = await db.prepare(`
+    SELECT MAX(order_counter_end) AS max_end
+    FROM dispatches
+    WHERE member_id=? AND order_counter_end IS NOT NULL
+  `).bind(memberId).first();
+  const base = counterBaseline ?? 0;
+  const maxEnd = maxRow?.max_end ?? 0;
+  if (maxEnd > 0) return Math.max(base, maxEnd);
+  const runsRow = await db.prepare(`
+    SELECT COALESCE(SUM(run_count), 0) AS total_runs
     FROM dispatches
     WHERE member_id=? AND verification != 'rejected'
   `).bind(memberId).first();
-  const base = counterBaseline ?? 0;
-  const maxEnd = row?.max_end ?? 0;
-  return maxEnd > 0 ? Math.max(base, maxEnd) : base + (row?.total_runs ?? 0);
+  return base + (runsRow?.total_runs ?? 0);
 }
 
 export async function deviceConfig(db, request, now = new Date()) {
