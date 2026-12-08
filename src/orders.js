@@ -1,7 +1,12 @@
-// Sipariş, komisyon ve ödeme takibi (#firma-miktar -> #firma-GG-AA-YYYY + Ödeme Alındı).
+// Sipariş, komisyon, üye/rol bazlı kanal izolasyonu ve ödeme takibi.
 const TR_OFFSET_MS = 3 * 3600 * 1000;
 const pad2 = (n) => String(n).padStart(2, "0");
 const toTr = (isoOrDate) => new Date((isoOrDate instanceof Date ? isoOrDate.getTime() : Date.parse(isoOrDate)) + TR_OFFSET_MS);
+
+const VIEW_CHANNEL = 1024n;
+const SEND_MESSAGES = 2048n;
+const EMBED_LINKS = 16384n;
+const READ_HISTORY = 65536n;
 
 function fmtTrDateTime(iso) {
   if (!iso) return "-";
@@ -25,7 +30,8 @@ export const ORDER_COMMANDS = [
     options: [
       { type: 3, name: "sirket", description: "İş ortağı seç", required: true, autocomplete: true },
       { type: 4, name: "miktar", description: "Temsili sipariş koli sayısı (isteğe bağlı)", required: false },
-      { type: 3, name: "isletme_sahibi", description: "İşletme sahibi (kayıtlıyı ezmek için, isteğe bağlı)", required: false },
+      { type: 6, name: "ortak_kullanici", description: "Bu kanalı görebilecek partner Discord kullanıcısı (isteğe bağlı)", required: false },
+      { type: 3, name: "isletme_sahibi", description: "İşletme sahibi adı (kayıtlıyı ezmek için, isteğe bağlı)", required: false },
       {
         type: 3, name: "komisyon_turu", description: "Komisyon türü (isteğe bağlı)", required: false,
         choices: [{ name: "Yüzde ($500 üzerinden %)", value: "percent" }, { name: "Koli Başı Sabit ($)", value: "per_carton" }],
@@ -46,7 +52,7 @@ export const ORDER_COMMANDS = [
     ],
   },
   {
-    name: "sevkiyat-iptal", type: 1, description: "(Sahip) Açık sevkiyat siparişini iptal et",
+    name: "sevkiyat-iptal", type: 1, description: "(Sahip) Açık sevkiyat siparişini iptal et ve geçici kanalı sil",
     options: [{ type: 3, name: "sevkiyat", description: "İptal edilecek sevkiyat", required: true, autocomplete: true }],
   },
   { name: "sevkiyatlar", type: 1, description: "(Yönetim) Açık ve ödeme bekleyen sevkiyat siparişlerini listele" },
@@ -92,7 +98,7 @@ export function activeOrderMessage(o) {
         { name: "Sipariş İlerlemesi", value: targetText, inline: true },
         { name: "Başlangıç Zamanı", value: fmtTrDateTime(o.started_at), inline: true },
       ],
-      footer: { text: "Onaylanan sevkiyatlar bu sayaca otomatik eklenir." },
+      footer: { text: "Onaylanan sevkiyatlar bu kanala ve sayaca otomatik eklenir." },
     }],
     allowed_mentions: { parse: [] },
   };
@@ -129,6 +135,74 @@ export function completedOrderMessage(o) {
   };
 }
 
+async function buildOrderOverwrites(db, rest, guildId, botAppId, categoryId, company, extraUserId = null) {
+  const map = new Map();
+  let catOverwrites = [];
+  if (categoryId && rest) {
+    try {
+      const cat = await rest("GET", `/channels/${categoryId}`);
+      if (Array.isArray(cat?.permission_overwrites)) catOverwrites = cat.permission_overwrites;
+    } catch { }
+  }
+  const catRoleIds = new Set(catOverwrites.filter((o) => o.type === 0).map((o) => String(o.id)));
+  for (const ow of catOverwrites) {
+    map.set(`${ow.type}:${ow.id}`, { id: String(ow.id), type: ow.type, allow: String(ow.allow ?? "0"), deny: String(ow.deny ?? "0") });
+  }
+
+  // @everyone mutlaka engellenir
+  if (guildId) {
+    const evKey = `0:${guildId}`;
+    const prev = map.get(evKey) ?? { id: String(guildId), type: 0, allow: "0", deny: "0" };
+    const allow = BigInt(prev.allow) & ~VIEW_CHANNEL;
+    const deny = BigInt(prev.deny) | VIEW_CHANNEL;
+    map.set(evKey, { id: String(guildId), type: 0, allow: String(allow), deny: String(deny) });
+  }
+
+  // Şirkete özel partner rolü (varsa)
+  if (company?.partner_role_id) {
+    const rId = String(company.partner_role_id);
+    const prev = map.get(`0:${rId}`) ?? { id: rId, type: 0, allow: "0", deny: "0" };
+    map.set(`0:${rId}`, { id: rId, type: 0, allow: String(BigInt(prev.allow) | VIEW_CHANNEL | READ_HISTORY), deny: String(BigInt(prev.deny) & ~VIEW_CHANNEL) });
+  }
+
+  // Şirkete özel partner Discord kullanıcıları (komuttan + kalıcı şirket kanalından kopyalanır)
+  const extraUserIds = new Set();
+  if (extraUserId) extraUserIds.add(String(extraUserId));
+  if (company?.id) {
+    const savedUser = await getSetting(db, `company_partner_user:${company.id}`);
+    if (savedUser) extraUserIds.add(String(savedUser));
+  }
+
+  if (company?.discord_channel_id && rest) {
+    try {
+      const ch = await rest("GET", `/channels/${company.discord_channel_id}`);
+      for (const ow of ch?.permission_overwrites ?? []) {
+        const oid = String(ow.id);
+        if (ow.type === 1 && (BigInt(ow.allow ?? "0") & VIEW_CHANNEL) !== 0n) {
+          extraUserIds.add(oid);
+        } else if (ow.type === 0 && oid !== String(guildId) && !catRoleIds.has(oid) && (BigInt(ow.allow ?? "0") & VIEW_CHANNEL) !== 0n) {
+          map.set(`0:${oid}`, { id: oid, type: 0, allow: String(VIEW_CHANNEL | READ_HISTORY), deny: "0" });
+        }
+      }
+    } catch { }
+  }
+
+  for (const uId of extraUserIds) {
+    map.set(`1:${uId}`, { id: uId, type: 1, allow: String(VIEW_CHANNEL | READ_HISTORY), deny: "0" });
+  }
+
+  if (botAppId) {
+    map.set(`1:${botAppId}`, {
+      id: String(botAppId),
+      type: 1,
+      allow: String(VIEW_CHANNEL | SEND_MESSAGES | EMBED_LINKS | READ_HISTORY),
+      deny: "0",
+    });
+  }
+
+  return [...map.values()];
+}
+
 async function cmdSevkiyatAc(it, user, ctx) {
   const { db, env, rest, now } = ctx;
   if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
@@ -146,6 +220,7 @@ async function cmdSevkiyatAc(it, user, ctx) {
   if (miktar !== undefined && (!Number.isInteger(miktar) || miktar < 1 || miktar > 1_000_000))
     return reply("Miktar 1 ile 1.000.000 arasında tam sayı olmalı.");
 
+  const extraPartnerUser = opt(it, "ortak_kullanici") ? String(opt(it, "ortak_kullanici")) : null;
   const ownerName = String(opt(it, "isletme_sahibi") ?? comp.owner_name ?? "").trim() || null;
   const commType = opt(it, "komisyon_turu") ?? comp.commission_type ?? "percent";
   const commVal = opt(it, "komisyon") ?? comp.commission_value ?? 0;
@@ -166,19 +241,25 @@ async function cmdSevkiyatAc(it, user, ctx) {
   if (activeCat && rest && guildId) {
     const chName = `${slugChannel(comp.name)}${miktar ? `-${miktar}` : ""}`;
     try {
-      const created = await rest("POST", `/guilds/${guildId}/channels`, { name: chName, type: 0, parent_id: activeCat });
+      const overwrites = await buildOrderOverwrites(db, rest, guildId, env.DISCORD_APPLICATION_ID, activeCat, comp, extraPartnerUser);
+      const created = await rest("POST", `/guilds/${guildId}/channels`, {
+        name: chName,
+        type: 0,
+        parent_id: activeCat,
+        permission_overwrites: overwrites,
+      });
       const msg = await rest("POST", `/channels/${created.id}/messages`, activeOrderMessage(order));
       await db.prepare("UPDATE orders SET discord_channel_id=?, summary_message_id=? WHERE id=?")
         .bind(created.id, msg?.id ?? null, orderId).run();
       channelNote = ` Kanal açıldı: <#${created.id}>`;
     } catch {
-      channelNote = " (Not: Kanal açılamadı — botun 'Kanalları Yönet' iznini ve kategori ayarını kontrol et.)";
+      channelNote = " (Not: Kanal açılamadı — botun 'Kanalları Yönet' ve 'Rolleri Yönet' izinlerini kontrol et.)";
     }
   } else {
     channelNote = " (Otomatik kanal için /kategori-ayarla ile Aktif Sevkiyatlar kategorisini seçebilirsin.)";
   }
 
-  await audit(db, now(), user.id, "order_open", `order:${orderId}`, { company: comp.name, miktar, commType, commVal });
+  await audit(db, now(), user.id, "order_open", `order:${orderId}`, { company: comp.name, miktar, commType, commVal, extraPartnerUser });
   return reply(`**${comp.name}** için aktif sevkiyat #${orderId} başlatıldı ✅${channelNote}`);
 }
 
@@ -206,16 +287,22 @@ async function cmdSevkiyatTamamla(it, user, ctx) {
     .bind(cartons, commType, commVal, at.toISOString(), order.id).run();
 
   const updated = await db.prepare("SELECT * FROM orders WHERE id=?").bind(order.id).first();
+  const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(updated.company_id).first();
   const completedCat = await getSetting(db, "completed_category_id");
+  const guildId = it.guild_id ?? env.GUILD_ID;
   let channelNote = "";
 
   if (updated.discord_channel_id && rest) {
     try {
       const newName = `${slugChannel(updated.company_name_snapshot)}-${fmtTrChannelDate(at)}`;
-      await rest("PATCH", `/channels/${updated.discord_channel_id}`, {
+      const patchBody = {
         name: newName,
         ...(completedCat ? { parent_id: completedCat } : {}),
-      });
+      };
+      if (completedCat) {
+        patchBody.permission_overwrites = await buildOrderOverwrites(db, rest, guildId, env.DISCORD_APPLICATION_ID, completedCat, comp);
+      }
+      await rest("PATCH", `/channels/${updated.discord_channel_id}`, patchBody);
       await rest("POST", `/channels/${updated.discord_channel_id}/messages`, completedOrderMessage(updated));
       channelNote = ` <#${updated.discord_channel_id}> tamamlananlara taşındı ve ödeme kartı gönderildi.`;
     } catch {
@@ -229,14 +316,26 @@ async function cmdSevkiyatTamamla(it, user, ctx) {
 }
 
 async function cmdSevkiyatIptal(it, user, ctx) {
-  const { db, env, now } = ctx;
+  const { db, env, rest, now } = ctx;
   if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const q = String(opt(it, "sevkiyat") ?? "").trim();
-  const order = await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q) || 0).first();
+  const order = /^\d+$/.test(q)
+    ? await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first()
+    : await db.prepare("SELECT * FROM orders WHERE status='active' AND lower(company_name_snapshot)=lower(?)").bind(q).first();
   if (!order) return reply("Aktif sevkiyat bulunamadı.");
+
   await db.prepare("UPDATE orders SET status='canceled', completed_at=? WHERE id=?").bind(now().toISOString(), order.id).run();
+  let channelNote = "";
+  if (order.discord_channel_id && rest) {
+    try {
+      await rest("DELETE", `/channels/${order.discord_channel_id}`);
+      channelNote = " Geçici sevkiyat kanalı Discord'dan silindi.";
+    } catch {
+      channelNote = " (Not: Kanal silinemedi — botun 'Kanalları Yönet' iznini kontrol et.)";
+    }
+  }
   await audit(db, now(), user.id, "order_cancel", `order:${order.id}`, null);
-  return reply(`Sevkiyat #${order.id} (**${order.company_name_snapshot}**) iptal edildi ✅`);
+  return reply(`Sevkiyat #${order.id} (**${order.company_name_snapshot}**) iptal edildi ✅${channelNote}`);
 }
 
 async function cmdSevkiyatlar(it, user, ctx) {
@@ -292,10 +391,10 @@ export async function handleOrderButton(it, user, ctx, action, id) {
 }
 
 export async function linkApprovedDispatchToOrder(db, rest, dispatch) {
-  if (dispatch.dispatch_type !== "partner" || !dispatch.company_id) return;
+  if (dispatch.dispatch_type !== "partner" || !dispatch.company_id) return null;
   const order = await db.prepare("SELECT * FROM orders WHERE company_id=? AND status='active' ORDER BY id DESC LIMIT 1")
     .bind(dispatch.company_id).first();
-  if (!order) return;
+  if (!order) return null;
 
   const added = dispatch.delivered_cartons ?? 0;
   await db.prepare("UPDATE dispatches SET order_id=? WHERE id=?").bind(order.id, dispatch.id).run();
@@ -307,4 +406,5 @@ export async function linkApprovedDispatchToOrder(db, rest, dispatch) {
       await rest("PATCH", `/channels/${order.discord_channel_id}/messages/${order.summary_message_id}`, activeOrderMessage(updated));
     } catch { }
   }
+  return order.discord_channel_id ?? null;
 }
