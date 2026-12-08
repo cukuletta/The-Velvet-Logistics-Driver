@@ -53,7 +53,7 @@ export const ORDER_COMMANDS = [
 ];
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
-const replyEmbed = (embed) => ({ type: 4, data: { embeds: [embed], flags: 64, allowed_mentions: { parse: [] } } });
+const replyEmbed = (embed) => ({ type: 4, data: { embeds: [embed], flags: 0, allowed_mentions: { parse: [] } } });
 const opt = (it, name) => it.data?.options?.find((o) => o.name === name)?.value;
 const isOwner = (env, id) => String(id) === String(env.OWNER_DISCORD_ID);
 
