@@ -1,231 +1,355 @@
 <Window x:Class="VelvetDriver.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Velvet Driver — The Velvet Logistics"
-        Width="920" Height="720" MinWidth="820" MinHeight="640"
+        Title="Velvet Logistics - ELD"
+        Width="960" Height="760" MinWidth="860" MinHeight="660"
         WindowStartupLocation="CenterScreen"
-        Background="#12161F" Foreground="#EDF2F7"
+        Background="#04070D" Foreground="#F1F5F9"
         FontFamily="Segoe UI">
-    <Grid Margin="16">
-        <!-- 1. KAYIT EKRANI (Cihaz henüz onaylanmadıysa görünür) -->
-        <Border x:Name="RegistrationPanel" Visibility="Collapsed"
-                Background="#1B212E" CornerRadius="10" Padding="28"
-                MaxWidth="520" VerticalAlignment="Center" HorizontalAlignment="Center">
-            <StackPanel>
-                <TextBlock Text="The Velvet Logistics" FontSize="22" FontWeight="Bold" Foreground="#2DD4BF"/>
-                <TextBlock Text="Şoför Programı İlk Kayıt" FontSize="15" Foreground="#94A3B8" Margin="0,2,0,18"/>
+    <Window.Resources>
+        <Style x:Key="EldButton" TargetType="Button">
+            <Setter Property="Padding" Value="14,8"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="bg" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bg" Property="Opacity" Value="0.88"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="bg" Property="Background" Value="#162032"/>
+                                <Setter Property="Foreground" Value="#475569"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-                <TextBlock Text="Ad Soyad" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                <TextBox x:Name="RegFullNameBox" Padding="9" Background="#12161F" Foreground="White" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,12"/>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="#94A3B8"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="tabBg" Background="#0A1220" BorderBrush="#1E293B" BorderThickness="0,0,0,2" Padding="16,10" Margin="0,0,4,0">
+                            <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="tabBg" Property="Background" Value="#111D30"/>
+                                <Setter TargetName="tabBg" Property="BorderBrush" Value="#E5B84B"/>
+                                <Setter Property="Foreground" Value="#E5B84B"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="#F8FAFC"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
-                <TextBlock Text="Discord Kullanıcı Adı" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                <TextBox x:Name="RegDiscordBox" Padding="9" Background="#12161F" Foreground="White" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,12"/>
-
-                <TextBlock Text="Güncel Teslimat Sayacı (Oyunda /truckerlevels &gt; üstteki teslimat rakamı)" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                <TextBox x:Name="RegCounterBox" Padding="9" Background="#12161F" Foreground="White" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,16"/>
-
-                <Button x:Name="RegStartBtn" Content="Kayıt Kodu Al" Background="#0D9488" Click="RegStartBtn_Click"/>
-
-                <Border x:Name="RegCodeCard" Visibility="Collapsed" Background="#12161F" CornerRadius="8" Padding="14" Margin="0,16,0,0" BorderBrush="#2DD4BF" BorderThickness="1">
-                    <StackPanel>
-                        <TextBlock Text="Discord'da şu komutu yaz:" Foreground="#94A3B8" FontSize="12"/>
-                        <TextBox x:Name="RegCodeText" IsReadOnly="True" FontSize="17" FontWeight="Bold" Foreground="#2DD4BF" Background="Transparent" BorderThickness="0" Margin="0,4,0,8"/>
-                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                            <Button x:Name="CopyRegCmdBtn" Content="Komutu Kopyala" Background="#2563EB" Click="CopyRegCmdBtn_Click" Margin="0,0,8,0"/>
-                            <Button x:Name="RegCancelBtn" Content="Sıfırla" Background="#475569" Click="RegCancelBtn_Click"/>
-                        </StackPanel>
-                        <TextBlock x:Name="RegStatusText" Text="Durum: Bekleniyor..." Foreground="#FBBF24" TextWrapping="Wrap"/>
-                    </StackPanel>
-                </Border>
-            </StackPanel>
-        </Border>
-
-        <!-- 2. ANA EKRAN (Onaylı şoför ekranı) -->
-        <Grid x:Name="MainPanel" Visibility="Collapsed">
+    <!-- DIŞ TABLET KASASI -->
+    <Border Margin="10" Background="#0A0F1A" BorderBrush="#2A364B" BorderThickness="3" CornerRadius="18" Padding="14">
+        <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <!-- Üst Bilgi Çubuğu -->
-            <Border Grid.Row="0" Background="#1B212E" CornerRadius="8" Padding="14" Margin="0,0,0,12">
+            <!-- TABLET ÜST ÇERÇEVE (Kamera + ELD Durum + Saat) -->
+            <Grid Grid.Row="0" Margin="4,0,4,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Ellipse x:Name="BezelStatusDot" Width="9" Height="9" Fill="#22C55E" Margin="0,0,7,0"/>
+                    <TextBlock x:Name="BezelStatusText" Text="VELVET ELD • SİSTEM HAZIR" FontSize="11" FontWeight="Bold" Foreground="#E5B84B"/>
+                </StackPanel>
+                <Border Grid.Column="1" Width="12" Height="12" CornerRadius="6" Background="#1E293B" BorderBrush="#334155" BorderThickness="1"/>
+                <TextBlock Grid.Column="2" x:Name="EldClockText" Text="--.--.---- • --:--:-- TR" FontSize="11" Foreground="#94A3B8" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="Consolas"/>
+            </Grid>
+
+            <!-- TABLET İÇ EKRANI -->
+            <Border Grid.Row="1" Background="#07101E" BorderBrush="#D4AF37" BorderThickness="1.2" CornerRadius="10" Padding="16">
                 <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock x:Name="DriverHeaderTitle" Text="Şoför" FontSize="18" FontWeight="Bold" Foreground="#2DD4BF"/>
-                        <TextBlock x:Name="DriverCounterText" Text="Güncel Sayaç: -" Foreground="#CBD5E1" FontSize="13" Margin="0,2,0,0"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button x:Name="SyncOutboxBtn" Visibility="Collapsed" Content="Bekleyenleri Gönder" Background="#D97706" Click="SyncOutboxBtn_Click" Margin="0,0,8,0"/>
-                        <Button x:Name="RefreshConfigBtn" Content="Listeyi Yenile" Background="#334155" Click="RefreshConfigBtn_Click"/>
-                    </StackPanel>
-                </Grid>
-            </Border>
+                    <!-- ARKA PLAN ŞİRKET LOGOSU FİLİGRANI -->
+                    <Image x:Name="LogoBgImage" Width="400" Height="400" Opacity="0.06" Stretch="Uniform"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
 
-            <!-- Sekmeler -->
-            <TabControl Grid.Row="1" Background="#1B212E" BorderBrush="#334155">
-                <!-- SEKME 1: SÜRÜŞ TAKİBİ -->
-                <TabItem Header="Tur ve Sevkiyat Takibi" Padding="12,6">
-                    <Grid Margin="12">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="*"/>
-                        </Grid.RowDefinitions>
-
-                        <!-- Tur Ayarları Kartı -->
-                        <Border Grid.Row="0" Background="#12161F" CornerRadius="8" Padding="14" Margin="0,0,0,10">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="16"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-
-                                <!-- Sol Sütun: Araç & Hedef -->
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="1. Kullanılan Araç" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                    <ComboBox x:Name="VehicleCombo" DisplayMemberPath="Label" Padding="6" Margin="0,0,0,10"/>
-
-                                    <TextBlock Text="2. Sevkiyat Hedefi" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <RadioButton x:Name="PartnerRadio" Content="Anlaşmalı İş Ortağı" Foreground="White" IsChecked="True" Checked="TargetMode_Changed" Margin="0,0,14,0"/>
-                                        <RadioButton x:Name="FreeMarketRadio" Content="Serbest Piyasa" Foreground="White" Checked="TargetMode_Changed"/>
+                    <!-- 1. KAYIT EKRANI (Gizlilik Garantisi Üstte Öne Çıkarılmış) -->
+                    <ScrollViewer x:Name="RegistrationPanel" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
+                        <Border Background="#CC0D182A" BorderBrush="#D4AF37" BorderThickness="1" CornerRadius="12" Padding="24"
+                                MaxWidth="560" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,8">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,14">
+                                    <Image x:Name="RegLogoImage" Width="56" Height="56" Margin="0,0,14,0" Stretch="Uniform"/>
+                                    <StackPanel VerticalAlignment="Center">
+                                        <TextBlock Text="THE VELVET LOGISTICS" FontSize="20" FontWeight="Bold" Foreground="#E5B84B"/>
+                                        <TextBlock Text="Electronic Logging Device (ELD) • Sürücü Kaydı" FontSize="13" Foreground="#94A3B8"/>
                                     </StackPanel>
-                                    <ComboBox x:Name="CompanyCombo" DisplayMemberPath="Name" Padding="6"/>
-                                    <TextBox x:Name="FreeMarketBox" Visibility="Collapsed" Padding="7" Background="#1B212E" Foreground="White" BorderBrush="#334155" BorderThickness="1" ToolTip="Teslimat yaptığın oyun içi işletme adı"/>
                                 </StackPanel>
 
-                                <!-- Sağ Sütun: Sohbet Kaynağı & Butonlar -->
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="3. Log Kaynağı" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <RadioButton x:Name="SourceFiveMRadio" Content="FiveM Canlı (Otomatik)" Foreground="White" IsChecked="True" Checked="SourceMode_Changed" Margin="0,0,12,0"/>
-                                        <RadioButton x:Name="SourceFileRadio" Content=".txt Klasör/Dosya" Foreground="White" Checked="SourceMode_Changed"/>
+                                <!-- KAYIT ÖNCESİ GİZLİLİK GARANTİSİ -->
+                                <Border Background="#111E33" BorderBrush="#2DD4BF" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,16">
+                                    <StackPanel>
+                                        <TextBlock Text="🔒 Gizlilik ve Güvenlik Garantisi" FontWeight="Bold" Foreground="#2DD4BF" Margin="0,0,0,4"/>
+                                        <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="#CBD5E1" LineHeight="18">
+                                            • Gizli izleme yapmaz; yalnızca "Turu Başlat" açıkken teslimat olaylarını okur.&#x0a;
+                                            • Oyun belleğine müdahale etmez, ekran görüntüsü veya tuş kaydı almaz.&#x0a;
+                                            • Özel sohbet mesajların ve emote'lar sunucuya gönderilmez.
+                                        </TextBlock>
                                     </StackPanel>
+                                </Border>
 
-                                    <Grid x:Name="FilePickerPanel" Visibility="Collapsed" Margin="0,0,0,8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <TextBox x:Name="LogPathBox" IsReadOnly="True" Padding="6" Background="#1B212E" Foreground="#CBD5E1" BorderBrush="#334155" BorderThickness="1"/>
-                                        <Button Grid.Column="1" Content="Klasör" Background="#475569" Click="BrowseFolderBtn_Click" Margin="4,0,0,0" Padding="8,5"/>
-                                        <Button Grid.Column="2" Content="Dosya" Background="#475569" Click="BrowseFileBtn_Click" Margin="4,0,0,0" Padding="8,5"/>
-                                    </Grid>
+                                <TextBlock Text="Ad Soyad" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBox x:Name="RegFullNameBox" Padding="9" Background="#07101E" Foreground="White" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,10"/>
 
-                                    <StackPanel Orientation="Horizontal" Margin="0,6,0,6">
-                                        <Button x:Name="StartTripBtn" Content="▶ Turu Başlat" Background="#059669" Click="StartTripBtn_Click" Margin="0,0,8,0"/>
-                                        <Button x:Name="StopTripBtn" Content="⏹ Turu Bitir ve Gönder" Background="#DC2626" IsEnabled="False" Click="StopTripBtn_Click" Margin="0,0,8,0"/>
-                                        <Button x:Name="TestFileBtn" Content=".txt Test Et" Background="#2563EB" Click="TestFileBtn_Click"/>
+                                <TextBlock Text="Discord Kullanıcı Adı" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBox x:Name="RegDiscordBox" Padding="9" Background="#07101E" Foreground="White" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,10"/>
+
+                                <TextBlock Text="Güncel Teslimat Sayacı (Oyunda /truckerlevels &gt; üstteki teslimat rakamı)" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                <TextBox x:Name="RegCounterBox" Padding="9" Background="#07101E" Foreground="White" BorderBrush="#334155" BorderThickness="1" Margin="0,0,0,14"/>
+
+                                <Button x:Name="RegStartBtn" Style="{StaticResource EldButton}" Content="Kayıt Kodu Al" Background="#D4AF37" Foreground="#07101E" Click="RegStartBtn_Click"/>
+
+                                <Border x:Name="RegCodeCard" Visibility="Collapsed" Background="#07101E" CornerRadius="8" Padding="14" Margin="0,14,0,0" BorderBrush="#E5B84B" BorderThickness="1">
+                                    <StackPanel>
+                                        <TextBlock Text="Discord'da şu komutu yaz:" Foreground="#94A3B8" FontSize="12"/>
+                                        <TextBox x:Name="RegCodeText" IsReadOnly="True" FontSize="17" FontWeight="Bold" Foreground="#E5B84B" Background="Transparent" BorderThickness="0" Margin="0,4,0,8"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                            <Button x:Name="CopyRegCmdBtn" Style="{StaticResource EldButton}" Content="Komutu Kopyala" Background="#2563EB" Click="CopyRegCmdBtn_Click" Margin="0,0,8,0"/>
+                                            <Button x:Name="RegCancelBtn" Style="{StaticResource EldButton}" Content="Sıfırla" Background="#334155" Click="RegCancelBtn_Click"/>
+                                        </StackPanel>
+                                        <TextBlock x:Name="RegStatusText" Text="Durum: Bekleniyor..." Foreground="#FBBF24" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <TextBlock x:Name="WatcherStatusText" Text="Durum: Hazır (İzleme kapalı)" Foreground="#FBBF24" FontSize="12" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </Grid>
+                                </Border>
+                            </StackPanel>
                         </Border>
+                    </ScrollViewer>
 
-                        <!-- Canlı Sayaç Kartları -->
-                        <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,0,10">
-                            <Border Background="#12161F" CornerRadius="6" Padding="10" Margin="0,0,6,0">
-                                <StackPanel>
-                                    <TextBlock Text="Tamamlanan Koşu" Foreground="#94A3B8" FontSize="11"/>
-                                    <TextBlock x:Name="LiveRunsText" Text="0" FontSize="22" FontWeight="Bold" Foreground="#2DD4BF"/>
-                                </StackPanel>
-                            </Border>
-                            <Border Background="#12161F" CornerRadius="6" Padding="10" Margin="3,0,3,0">
-                                <StackPanel>
-                                    <TextBlock Text="Yüklenen Koli" Foreground="#94A3B8" FontSize="11"/>
-                                    <TextBlock x:Name="LiveLoadedText" Text="0" FontSize="22" FontWeight="Bold" Foreground="#60A5FA"/>
-                                </StackPanel>
-                            </Border>
-                            <Border Background="#12161F" CornerRadius="6" Padding="10" Margin="3,0,3,0">
-                                <StackPanel>
-                                    <TextBlock Text="Teslim Edilen Koli" Foreground="#94A3B8" FontSize="11"/>
-                                    <TextBlock x:Name="LiveDeliveredText" Text="0" FontSize="22" FontWeight="Bold" Foreground="#34D399"/>
-                                </StackPanel>
-                            </Border>
-                            <Border Background="#12161F" CornerRadius="6" Padding="10" Margin="6,0,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="İptal Edilen" Foreground="#94A3B8" FontSize="11"/>
-                                    <TextBlock x:Name="LiveCanceledText" Text="0" FontSize="22" FontWeight="Bold" Foreground="#F87171"/>
-                                </StackPanel>
-                            </Border>
-                        </UniformGrid>
-
-                        <!-- Canlı Kamyonculuk Log Akışı -->
-                        <Border Grid.Row="2" Background="#12161F" CornerRadius="8" Padding="10">
-                            <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto"/>
-                                    <RowDefinition Height="*"/>
-                                </Grid.RowDefinitions>
-                                <TextBlock Text="Yakalanan Teslimat Olayları (Özel sohbetler kaydedilmez)" Foreground="#94A3B8" FontSize="12" Margin="0,0,0,6"/>
-                                <ListBox x:Name="LiveLogList" Grid.Row="1" Background="#0B0F17" Foreground="#E2E8F0" BorderThickness="0" FontFamily="Consolas" FontSize="12"/>
-                            </Grid>
-                        </Border>
-                    </Grid>
-                </TabItem>
-
-                <!-- SEKME 2: İSTATİSTİKLERİM -->
-                <TabItem Header="Günlük ve Haftalık İstatistiklerim" Padding="12,6">
-                    <Grid Margin="12">
+                    <!-- 2. ANA TABLET PANELİ -->
+                    <Grid x:Name="MainPanel" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                         </Grid.RowDefinitions>
-                        <Border Grid.Row="0" Background="#12161F" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+
+                        <!-- Üst Sürücü Bilgi Çubuğu -->
+                        <Border Grid.Row="0" Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Bugün" Foreground="#94A3B8" FontSize="12"/>
-                                    <TextBlock x:Name="TodayStatsText" Text="0 tur • 0 koli" FontSize="16" FontWeight="Bold" Foreground="#34D399"/>
+                                <Image x:Name="HeaderLogoImage" Grid.Column="0" Width="44" Height="44" Margin="0,0,12,0" Stretch="Uniform"/>
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock x:Name="DriverHeaderTitle" Text="Sürücü" FontSize="17" FontWeight="Bold" Foreground="#E5B84B"/>
+                                    <TextBlock x:Name="DriverCounterText" Text="Güncel Sayaç: -" Foreground="#CBD5E1" FontSize="12" Margin="0,2,0,0"/>
                                 </StackPanel>
-                                <StackPanel Grid.Column="1">
-                                    <TextBlock Text="Bu Hafta (Pzt-Paz)" Foreground="#94A3B8" FontSize="12"/>
-                                    <TextBlock x:Name="WeekStatsText" Text="0 tur • 0 koli" FontSize="16" FontWeight="Bold" Foreground="#2DD4BF"/>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="SyncOutboxBtn" Style="{StaticResource EldButton}" Visibility="Collapsed" Content="Bekleyenleri Gönder" Background="#D97706" Click="SyncOutboxBtn_Click" Margin="0,0,8,0"/>
+                                    <Button x:Name="RefreshConfigBtn" Style="{StaticResource EldButton}" Content="Listeyi Yenile" Background="#1E293B" Click="RefreshConfigBtn_Click"/>
                                 </StackPanel>
-                                <Button Grid.Column="2" x:Name="RefreshStatsBtn" Content="Güncelle" Background="#2563EB" Click="RefreshStatsBtn_Click"/>
                             </Grid>
                         </Border>
 
-                        <DataGrid Grid.Row="1" x:Name="RecentTripsGrid" AutoGenerateColumns="False" IsReadOnly="True"
-                                  Background="#12161F" Foreground="#0F172A" RowBackground="#F8FAFC" AlternatingRowBackground="#E2E8F0"
-                                  HeadersVisibility="Column" GridLinesVisibility="Horizontal">
-                            <DataGrid.Columns>
-                                <DataGridTextColumn Header="Tarih / Saat" Binding="{Binding TimeRangeTr}" Width="165"/>
-                                <DataGridTextColumn Header="İşletme / Hedef" Binding="{Binding TargetLabel}" Width="*"/>
-                                <DataGridTextColumn Header="Araç" Binding="{Binding VehicleName}" Width="110"/>
-                                <DataGridTextColumn Header="Koli" Binding="{Binding DeliveredCartons}" Width="65"/>
-                                <DataGridTextColumn Header="Koşu" Binding="{Binding RunCount}" Width="60"/>
-                                <DataGridTextColumn Header="Durum" Binding="{Binding VerificationText}" Width="95"/>
-                            </DataGrid.Columns>
-                        </DataGrid>
-                    </Grid>
-                </TabItem>
+                        <!-- Koyu Altın Sekmeler -->
+                        <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0">
+                            <!-- SEKME 1: ELD SÜRÜŞ TAKİBİ -->
+                            <TabItem Header="🚚  ELD Sürüş Takibi">
+                                <Grid Margin="4,10,4,0">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
 
-                <!-- SEKME 3: GİZLİLİK VE AYARLAR -->
-                <TabItem Header="Gizlilik ve Ayarlar" Padding="12,6">
-                    <StackPanel Margin="16">
-                        <TextBlock Text="Gizlilik ve Çalışma İlkeleri" FontSize="16" FontWeight="Bold" Foreground="#2DD4BF" Margin="0,0,0,8"/>
-                        <TextBlock TextWrapping="Wrap" Foreground="#CBD5E1" LineHeight="22" Margin="0,0,0,16">
-                            • Bu uygulama yalnızca sen "Turu Başlat" butonuna bastığında sohbet olaylarını okur; gizli izleme yapmaz.&#x0a;
-                            • GTA V / FiveM belleğine müdahale etmez, tuş kaydı veya ekran görüntüsü almaz.&#x0a;
-                            • Özel sohbet mesajların ve emote'lar sunucuya gönderilmez; yalnızca kamyonculuk teslimat satırları işlenir.&#x0a;
-                            • Cihaz anahtarın Windows DPAPI ile şifrelenerek bilgisayarında saklanır.
-                        </TextBlock>
-                        <TextBlock x:Name="StoragePathText" Foreground="#94A3B8" FontSize="12" Margin="0,0,0,12"/>
-                        <Button x:Name="ResetDeviceBtn" Content="Cihaz Eşleştirmesini Sıfırla (Yeni Kayıt)" Background="#DC2626" HorizontalAlignment="Left" Click="ResetDeviceBtn_Click"/>
-                    </StackPanel>
-                </TabItem>
-            </TabControl>
+                                    <!-- Tur Seçim & Başlat/Bitir Kartı -->
+                                    <Border Grid.Row="0" Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,0,0,10">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="18"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="1. Kullanılan Araç" FontWeight="SemiBold" Foreground="#E5B84B" Margin="0,0,0,4"/>
+                                                <ComboBox x:Name="VehicleCombo" DisplayMemberPath="Label" Padding="6" Margin="0,0,0,10"/>
+
+                                                <TextBlock Text="2. Sevkiyat Hedefi" FontWeight="SemiBold" Foreground="#E5B84B" Margin="0,0,0,4"/>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                                    <RadioButton x:Name="PartnerRadio" Content="Anlaşmalı İş Ortağı" Foreground="White" IsChecked="True" Checked="TargetMode_Changed" Margin="0,0,14,0"/>
+                                                    <RadioButton x:Name="FreeMarketRadio" Content="Serbest Piyasa" Foreground="White" Checked="TargetMode_Changed"/>
+                                                </StackPanel>
+                                                <ComboBox x:Name="CompanyCombo" DisplayMemberPath="Name" Padding="6"/>
+                                                <TextBox x:Name="FreeMarketBox" Visibility="Collapsed" Padding="7" Background="#07101E" Foreground="White" BorderBrush="#334155" BorderThickness="1" ToolTip="Teslimat yaptığın oyun içi işletme adı"/>
+                                            </StackPanel>
+
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                <TextBlock Text="3. Sürüş Oturumu" FontWeight="SemiBold" Foreground="#E5B84B" Margin="0,0,0,8"/>
+                                                <Grid Margin="0,0,0,10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="10"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Button Grid.Column="0" x:Name="StartTripBtn" Style="{StaticResource EldButton}" Content="▶ Turu Başlat" Background="#059669" Padding="12,12" Click="StartTripBtn_Click"/>
+                                                    <Button Grid.Column="2" x:Name="StopTripBtn" Style="{StaticResource EldButton}" Content="⏹ Turu Bitir ve Gönder" Background="#DC2626" Padding="12,12" IsEnabled="False" Click="StopTripBtn_Click"/>
+                                                </Grid>
+                                                <TextBlock x:Name="WatcherStatusText" Text="Durum: Hazır (İzleme kapalı)" Foreground="#FBBF24" FontSize="12" TextWrapping="Wrap"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Dijital ELD Sayaç Kartları -->
+                                    <UniformGrid Grid.Row="1" Columns="4" Margin="0,0,0,10">
+                                        <Border Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="0,0,6,0">
+                                            <StackPanel>
+                                                <TextBlock Text="TAMAMLANAN KOŞU" Foreground="#94A3B8" FontSize="10" FontWeight="Bold"/>
+                                                <TextBlock x:Name="LiveRunsText" Text="0" FontSize="24" FontWeight="Bold" Foreground="#E5B84B" FontFamily="Consolas"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="3,0,3,0">
+                                            <StackPanel>
+                                                <TextBlock Text="YÜKLENEN KOLİ" Foreground="#94A3B8" FontSize="10" FontWeight="Bold"/>
+                                                <TextBlock x:Name="LiveLoadedText" Text="0" FontSize="24" FontWeight="Bold" Foreground="#60A5FA" FontFamily="Consolas"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="3,0,3,0">
+                                            <StackPanel>
+                                                <TextBlock Text="TESLİM EDİLEN KOLİ" Foreground="#94A3B8" FontSize="10" FontWeight="Bold"/>
+                                                <TextBlock x:Name="LiveDeliveredText" Text="0" FontSize="24" FontWeight="Bold" Foreground="#34D399" FontFamily="Consolas"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Border Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10" Margin="6,0,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="İPTAL EDİLEN" Foreground="#94A3B8" FontSize="10" FontWeight="Bold"/>
+                                                <TextBlock x:Name="LiveCanceledText" Text="0" FontSize="24" FontWeight="Bold" Foreground="#F87171" FontFamily="Consolas"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
+
+                                    <!-- Canlı Teslimat Akışı -->
+                                    <Border Grid.Row="2" Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="10">
+                                        <Grid>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="*"/>
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Text="ELD Canlı Olay Kaydı (Özel sohbetler kaydedilmez)" Foreground="#94A3B8" FontSize="11" Margin="0,0,0,6"/>
+                                            <ListBox x:Name="LiveLogList" Grid.Row="1" Background="#050A14" Foreground="#E2E8F0" BorderThickness="0" FontFamily="Consolas" FontSize="12"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Kenarda Küçük Alternatif .txt Seçeneği (Varsayılan Kapalı) -->
+                                    <Expander Grid.Row="3" Header="Alternatif Kaynak (.txt Dosya / Klasör Seçeneği)" Foreground="#94A3B8" FontSize="11" Margin="0,8,0,0" IsExpanded="False">
+                                        <Border Background="#0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,4,0,0">
+                                            <StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                                    <RadioButton x:Name="SourceFiveMRadio" Content="FiveM Canlı (Önerilen)" Foreground="White" IsChecked="True" Checked="SourceMode_Changed" Margin="0,0,14,0"/>
+                                                    <RadioButton x:Name="SourceFileRadio" Content=".txt Klasör / Dosya İzle" Foreground="White" Checked="SourceMode_Changed"/>
+                                                </StackPanel>
+                                                <Grid x:Name="FilePickerPanel" Visibility="Collapsed">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox x:Name="LogPathBox" IsReadOnly="True" Padding="5" Background="#07101E" Foreground="#CBD5E1" BorderBrush="#334155" BorderThickness="1"/>
+                                                    <Button Grid.Column="1" Style="{StaticResource EldButton}" Content="Klasör" Background="#334155" Click="BrowseFolderBtn_Click" Margin="6,0,0,0" Padding="10,5"/>
+                                                    <Button Grid.Column="2" Style="{StaticResource EldButton}" Content="Dosya" Background="#334155" Click="BrowseFileBtn_Click" Margin="4,0,0,0" Padding="10,5"/>
+                                                    <Button Grid.Column="3" x:Name="TestFileBtn" Style="{StaticResource EldButton}" Content=".txt Gönder" Background="#2563EB" Click="TestFileBtn_Click" Margin="4,0,0,0" Padding="10,5"/>
+                                                </Grid>
+                                            </StackPanel>
+                                        </Border>
+                                    </Expander>
+                                </Grid>
+                            </TabItem>
+
+                            <!-- SEKME 2: GÜNLÜK / HAFTALIK KAYITLAR -->
+                            <TabItem Header="📊  Sürüş Geçmişim">
+                                <Grid Margin="4,10,4,0">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                    </Grid.RowDefinitions>
+                                    <Border Grid.Row="0" Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="12" Margin="0,0,0,10">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="BUGÜN" Foreground="#94A3B8" FontSize="11" FontWeight="Bold"/>
+                                                <TextBlock x:Name="TodayStatsText" Text="0 tur • 0 koli" FontSize="17" FontWeight="Bold" Foreground="#34D399"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="1">
+                                                <TextBlock Text="BU HAFTA (PZT-PAZ)" Foreground="#94A3B8" FontSize="11" FontWeight="Bold"/>
+                                                <TextBlock x:Name="WeekStatsText" Text="0 tur • 0 koli" FontSize="17" FontWeight="Bold" Foreground="#E5B84B"/>
+                                            </StackPanel>
+                                            <Button Grid.Column="2" x:Name="RefreshStatsBtn" Style="{StaticResource EldButton}" Content="Güncelle" Background="#2563EB" Click="RefreshStatsBtn_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <DataGrid Grid.Row="1" x:Name="RecentTripsGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                                              Background="#CC0D182A" Foreground="#0F172A" RowBackground="#F8FAFC" AlternatingRowBackground="#E2E8F0"
+                                              HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderBrush="#1E293B">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Tarih / Saat" Binding="{Binding TimeRangeTr}" Width="165"/>
+                                            <DataGridTextColumn Header="İşletme / Hedef" Binding="{Binding TargetLabel}" Width="*"/>
+                                            <DataGridTextColumn Header="Araç" Binding="{Binding VehicleName}" Width="110"/>
+                                            <DataGridTextColumn Header="Koli" Binding="{Binding DeliveredCartons}" Width="65"/>
+                                            <DataGridTextColumn Header="Koşu" Binding="{Binding RunCount}" Width="60"/>
+                                            <DataGridTextColumn Header="Durum" Binding="{Binding VerificationText}" Width="95"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </Grid>
+                            </TabItem>
+
+                            <!-- SEKME 3: GİZLİLİK VE CİHAZ -->
+                            <TabItem Header="🔒  Gizlilik ve Cihaz">
+                                <Border Background="#CC0D182A" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="8" Padding="18" Margin="4,10,4,0">
+                                    <StackPanel>
+                                        <TextBlock Text="Gizlilik ve Çalışma İlkeleri" FontSize="16" FontWeight="Bold" Foreground="#E5B84B" Margin="0,0,0,10"/>
+                                        <TextBlock TextWrapping="Wrap" Foreground="#CBD5E1" LineHeight="22" Margin="0,0,0,16">
+                                            • Bu ELD tableti yalnızca sen "Turu Başlat" butonuna bastığında sohbet olaylarını okur; gizli izleme yapmaz.&#x0a;
+                                            • GTA V / FiveM belleğine müdahale etmez, tuş kaydı veya ekran görüntüsü almaz.&#x0a;
+                                            • Özel sohbet mesajların ve emote'lar sunucuya gönderilmez; yalnızca kamyonculuk teslimat satırları işlenir.&#x0a;
+                                            • Cihaz anahtarın Windows DPAPI ile şifrelenerek bilgisayarında saklanır.
+                                        </TextBlock>
+                                        <TextBlock x:Name="StoragePathText" Foreground="#64748B" FontSize="11" Margin="0,0,0,14"/>
+                                        <Button x:Name="ResetDeviceBtn" Style="{StaticResource EldButton}" Content="Cihaz Eşleştirmesini Sıfırla (Yeni Kayıt)" Background="#DC2626" HorizontalAlignment="Left" Click="ResetDeviceBtn_Click"/>
+                                    </StackPanel>
+                                </Border>
+                            </TabItem>
+                        </TabControl>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- TABLET ALT ÇERÇEVE -->
+            <TextBlock Grid.Row="2" Text="The Velvet Logistics • Özel ELD Sistemi" FontSize="10" Foreground="#475569" HorizontalAlignment="Center" Margin="0,8,0,0"/>
         </Grid>
-    </Grid>
+    </Border>
 </Window>
