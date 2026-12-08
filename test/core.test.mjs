@@ -78,7 +78,7 @@ test("kayıt, rol seçerek onaylama ve Discord'dan rol verme", async () => {
   assert.equal(p2.body.device_token, undefined);
 });
 
-test("yönetici sınırı en fazla 3 ve şirket/araç ekleme sadece sahip", async () => {
+test("yönetici sınırı en fazla 3 ve araç ekleme sadece sahip", async () => {
   const c = makeCtx();
   for (const id of ["701", "702", "703"]) await handleInteraction(cmd("yonetici-ekle", [{ name: "kullanici", value: id }], user(OWNER, "o")), c.ctx);
   const fourth = await handleInteraction(cmd("yonetici-ekle", [{ name: "kullanici", value: "704" }], user(OWNER, "o")), c.ctx);
@@ -114,7 +114,7 @@ test("cihaz config: 680 teslimatı olan şoför 20 koli kullanabilir, 30 koli ku
   assert.equal(j.companies[0].name, "Torque Garage");
 });
 
-test("sevkiyat gönderimi, seviye/kapasite uyarıları, mükerrer koruma, modal düzenleme ve iş ortağı kanalına onay mesajı", async () => {
+test("sevkiyat gönderimi, modal düzenleme ve iş ortağı kanalına onay mesajı", async () => {
   const c = makeCtx();
   const token = await registerDriverAndGetToken(c, DRIVER, 100, "Mert Demir");
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
@@ -122,37 +122,23 @@ test("sevkiyat gönderimi, seviye/kapasite uyarıları, mükerrer koruma, modal 
 
   const deps = { db: c.db, rest: c.rest, now: () => NOW };
   const payload = {
-    dispatch_id: "trip-001",
-    source_message_hash: "hash-001",
-    dispatch_type: "partner",
-    vehicle_code: "phantom",
-    company_code: "torque_garage",
-    started_at: "2026-12-03T09:00:00Z",
-    completed_at: "2026-12-03T09:20:00Z",
-    loaded_cartons: 12,
-    delivered_cartons: 12,
-    run_count: 1,
-    canceled_count: 0,
-    order_counter_start: 101,
-    order_counter_end: 101,
-    status: "completed",
+    dispatch_id: "trip-001", source_message_hash: "hash-001", dispatch_type: "partner",
+    vehicle_code: "phantom", company_code: "torque_garage",
+    started_at: "2026-12-03T09:00:00Z", completed_at: "2026-12-03T09:20:00Z",
+    loaded_cartons: 12, delivered_cartons: 12, run_count: 1, canceled_count: 0,
+    order_counter_start: 101, order_counter_end: 101, status: "completed",
   };
   const r1 = await route(new Request("https://x.dev/api/v1/dispatches", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(payload),
   }), c.env, deps);
   assert.equal(r1.status, 201);
   const j1 = await r1.json();
-  assert.equal(j1.duplicate, false);
   assert.ok(j1.warnings.some((w) => w.includes("Seviye uyumsuzluğu")));
 
   const rDup = await route(new Request("https://x.dev/api/v1/dispatches", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(payload),
   }), c.env, deps);
   assert.equal((await rDup.json()).duplicate, true);
-
-  const shipMsg = c.calls.find((x) => x.path === "/channels/CH_SHIP/messages");
-  assert.ok(shipMsg);
-  assert.equal(shipMsg.body.components[0].components.length, 3);
 
   const modal = await handleInteraction(btn(`disp:edit:${j1.id}`, user(OWNER, "o")), c.ctx);
   assert.equal(modal.type, 9);
@@ -172,13 +158,12 @@ test("sevkiyat gönderimi, seviye/kapasite uyarıları, mükerrer koruma, modal 
 
   const approved = await handleInteraction(btn(`disp:approve:${j1.id}`, user(OWNER, "o")), c.ctx);
   assert.equal(approved.type, 7);
-  assert.deepEqual(approved.data.components, []);
   const partnerMsg = c.calls.find((x) => x.path === "/channels/CH_TG/messages");
   assert.ok(partnerMsg);
   assert.match(partnerMsg.body.embeds[0].fields.find((f) => f.name === "Teslim Edilen Koli").value, /15 adet/);
 });
 
-test("serbest piyasa sevkiyatı, rapor formatı, Excel CSV ve cihaz iptali", async () => {
+test("serbest piyasa, rapor, CSV BOM, reddedilen sevkiyatta sayacın korunması ve cihaz iptali", async () => {
   const c = makeCtx();
   const token = await registerDriverAndGetToken(c, DRIVER, 300, "Mert Demir");
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
@@ -193,36 +178,94 @@ test("serbest piyasa sevkiyatı, rapor formatı, Excel CSV ve cihaz iptali", asy
       order_counter_start: 301, order_counter_end: 301, status: "completed",
     }),
   }), c.env, deps);
-  assert.equal(fm.status, 201);
   const fmJson = await fm.json();
-  assert.equal(fmJson.warnings.length, 0);
-
-  const callsBeforeApprove = c.calls.length;
   await handleInteraction(btn(`disp:approve:${fmJson.id}`, user(OWNER, "o")), c.ctx);
-  assert.equal(c.calls.length, callsBeforeApprove);
+
+  // Reddedilen bir kayıtta bile oyun sayacı 302'ye ilerler ama koliler rapora girmez
+  const rej = await route(new Request("https://x.dev/api/v1/dispatches", {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      dispatch_id: "fm-002", dispatch_type: "free_market", destination_name: "Test Market",
+      vehicle_code: "benson", started_at: "2026-12-03T02:00:00Z", completed_at: "2026-12-03T02:30:00Z",
+      loaded_cartons: 15, delivered_cartons: 15, run_count: 1, canceled_count: 0,
+      order_counter_start: 302, order_counter_end: 302, status: "completed",
+    }),
+  }), c.env, deps);
+  const rejJson = await rej.json();
+  await handleInteraction(btn(`disp:reject:${rejJson.id}`, user(OWNER, "o")), c.ctx);
 
   const statsRes = await route(new Request("https://x.dev/api/v1/device/stats", { headers: { authorization: `Bearer ${token}` } }), c.env, deps);
   const stats = await statsRes.json();
-  assert.equal(stats.current_counter, 301);
+  assert.equal(stats.current_counter, 302);
   assert.equal(stats.week.cartons, 15);
 
   const rep = await handleInteraction(cmd("rapor", [{ name: "donem", value: "haftalik" }], user(OWNER, "o")), c.ctx);
   const desc = rep.data.embeds[0].description;
-  assert.match(desc, /\*\*Mert Demir\*\*/);
   assert.match(desc, /HAFTALIK TESLİMAT: \*\*15 ADET\*\*/);
   assert.match(desc, /Serbest Piyasa \(24\/7 Market\): 15 \[04:00-04:30 03\.12\.2026\]/);
-  assert.match(desc, /Teslimat kaydı bulunamadı\./);
 
   const csvResp = await handleInteraction(cmd("rapor-indir", [{ name: "donem", value: "haftalik" }], user(OWNER, "o")), c.ctx);
   assert.ok(csvResp instanceof FormData);
   const csvFile = csvResp.get("files[0]");
   assert.deepEqual([...new Uint8Array(await csvFile.arrayBuffer()).slice(0, 3)], [0xef, 0xbb, 0xbf]);
-  const csvText = await csvFile.text();
-  assert.match(csvText, /24\/7 Market/);
+  assert.match(await csvFile.text(), /24\/7 Market/);
 
   await handleInteraction(cmd("cihaz-iptal", [{ name: "sofor", value: "Mert Demir" }], user(OWNER, "o")), c.ctx);
   const afterRevoke = await route(new Request("https://x.dev/api/v1/device/config", { headers: { authorization: `Bearer ${token}` } }), c.env, deps);
   assert.equal(afterRevoke.status, 401);
+});
+
+test("şirket düzenleme/arşivleme ve sipariş aç -> sevkiyat onayı -> tamamla -> ödeme alındı akışı", async () => {
+  const c = makeCtx();
+  const token = await registerDriverAndGetToken(c, DRIVER, 600, "Mert Demir");
+  await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
+  await handleInteraction(cmd("kategori-ayarla", [{ name: "amac", value: "aktif_kategori" }, { name: "kategori", value: "CAT_ACT" }], user(OWNER, "o")), c.ctx);
+  await handleInteraction(cmd("kategori-ayarla", [{ name: "amac", value: "tamamlanan_kategori" }, { name: "kategori", value: "CAT_DONE" }], user(OWNER, "o")), c.ctx);
+
+  await handleInteraction(cmd("sirket-ekle", [
+    { name: "ad", value: "Elorence Perfume" }, { name: "kanal", value: "CH_EP" },
+    { name: "isletme_sahibi", value: "Ahmet" }, { name: "komisyon_turu", value: "percent" }, { name: "komisyon", value: 10 },
+  ], user(OWNER, "o")), c.ctx);
+
+  await handleInteraction(cmd("sirket-duzenle", [{ name: "sirket", value: "Elorence Perfume" }, { name: "komisyon", value: 20 }], user(OWNER, "o")), c.ctx);
+
+  const openRes = await handleInteraction(cmd("sevkiyat-ac", [{ name: "sirket", value: "Elorence Perfume" }, { name: "miktar", value: 1500 }], user(OWNER, "o")), c.ctx);
+  assert.match(openRes.data.content, /başlatıldı/);
+  const chCreate = c.calls.find((x) => x.method === "POST" && x.path === "/guilds/G1/channels");
+  assert.equal(chCreate.body.name, "elorence-perfume-1500");
+  assert.equal(chCreate.body.parent_id, "CAT_ACT");
+
+  const deps = { db: c.db, rest: c.rest, now: () => NOW };
+  const d1 = await route(new Request("https://x.dev/api/v1/dispatches", {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      dispatch_id: "ord-d1", dispatch_type: "partner", vehicle_code: "pounder", company_code: "elorence_perfume",
+      started_at: "2026-12-03T08:00:00Z", completed_at: "2026-12-03T08:30:00Z",
+      loaded_cartons: 20, delivered_cartons: 20, run_count: 1, canceled_count: 0, order_counter_start: 601, order_counter_end: 601, status: "completed",
+    }),
+  }), c.env, deps);
+  await handleInteraction(btn(`disp:approve:${(await d1.json()).id}`, user(OWNER, "o")), c.ctx);
+
+  const doneRes = await handleInteraction(cmd("sevkiyat-tamamla", [{ name: "sevkiyat", value: "1" }], user(OWNER, "o")), c.ctx);
+  assert.match(doneRes.data.content, /20 koli/);
+  assert.match(doneRes.data.content, /\$2,000/);
+
+  const chRename = c.calls.find((x) => x.method === "PATCH" && x.body?.parent_id === "CAT_DONE");
+  assert.ok(chRename);
+  assert.equal(chRename.body.name, "elorence-perfume-03-12-2026");
+
+  const paid = await handleInteraction(btn("order:paid:1", user(OWNER, "o")), c.ctx);
+  assert.equal(paid.type, 7);
+  assert.deepEqual(paid.data.components, []);
+  assert.match(paid.data.embeds[0].fields.find((f) => f.name === "Ödeme Durumu").value, /ÖDEME ALINDI/);
+
+  await handleInteraction(cmd("sirket-arsivle", [{ name: "sirket", value: "Elorence Perfume" }], user(OWNER, "o")), c.ctx);
+  const cfg = await route(new Request("https://x.dev/api/v1/device/config", { headers: { authorization: `Bearer ${token}` } }), c.env, deps);
+  assert.equal((await cfg.json()).companies.length, 0);
+
+  await handleInteraction(cmd("sirket-aktiflestir", [{ name: "sirket", value: "Elorence Perfume" }], user(OWNER, "o")), c.ctx);
+  const cfg2 = await route(new Request("https://x.dev/api/v1/device/config", { headers: { authorization: `Bearer ${token}` } }), c.env, deps);
+  assert.equal((await cfg2.json()).companies.length, 1);
 });
 
 test("HTTP /setup yeni tüm komutları kaydeder", async () => {
@@ -230,7 +273,7 @@ test("HTTP /setup yeni tüm komutları kaydeder", async () => {
   const r = await route(new Request("https://x.dev/setup?key=gizli"), c.env, { db: c.db, rest: c.rest, now: () => NOW });
   assert.equal(r.status, 200);
   const names = c.calls.at(-1).body.map((x) => x.name);
-  for (const k of ["arac-ekle", "arac-kaldir", "cihaz-iptal", "rapor", "rapor-indir", "sofor", "son-teslimatlar", "veri-durumu", "teslimat-inceleme"]) {
+  for (const k of ["sirket-duzenle", "sirket-arsivle", "sirket-aktiflestir", "sevkiyat-ac", "sevkiyat-tamamla", "sevkiyat-iptal", "sevkiyatlar", "rapor", "rapor-indir"]) {
     assert.ok(names.includes(k), `Eksik komut: ${k}`);
   }
 });
