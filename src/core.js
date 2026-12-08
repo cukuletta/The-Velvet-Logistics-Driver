@@ -1,5 +1,6 @@
 // Kayıt/onay mantığı ve etkileşim yönlendirme.
 import { ADMIN_COMMANDS, handleAdminCommand, handleAutocomplete } from "./admin.js";
+import { ORDER_COMMANDS, handleOrderCommand, handleOrderButton } from "./orders.js";
 import { DISPATCH_COMMANDS, handleDispatchCommand, handleDispatchButton, handleDispatchModal } from "./dispatches.js";
 
 const enc = new TextEncoder();
@@ -14,6 +15,7 @@ export const COMMANDS = [
     options: [{ type: 3, name: "amac", description: "Kanalın amacı", required: true,
       choices: [{ name: "Kayıt onayları (#bot-kontrol)", value: "onay" }, { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" }] }] },
   ...ADMIN_COMMANDS,
+  ...ORDER_COMMANDS,
   ...DISPATCH_COMMANDS,
 ];
 const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id" };
@@ -321,6 +323,8 @@ export async function handleInteraction(it, ctx) {
     if (it.data?.name === "kanal-ayarla") return cmdKanal(it, user, ctx);
     const adm = await handleAdminCommand(it, user, ctx);
     if (adm) return adm;
+    const ord = await handleOrderCommand(it, user, ctx);
+    if (ord) return ord;
     const disp = await handleDispatchCommand(it, user, ctx);
     if (disp) return disp;
     return reply("Bilinmeyen komut.");
@@ -329,6 +333,7 @@ export async function handleInteraction(it, ctx) {
     const [ns, action, id] = String(it.data?.custom_id ?? "").split(":");
     if (ns === "reg") return btnRegistration(it, user, ctx, action, id);
     if (ns === "disp") return handleDispatchButton(it, user, ctx, action, id);
+    if (ns === "order") return handleOrderButton(it, user, ctx, action, id);
   }
   if (it.type === 5) {
     if (String(it.data?.custom_id ?? "").startsWith("disp_edit:")) return handleDispatchModal(it, user, ctx);
