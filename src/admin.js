@@ -430,7 +430,8 @@ async function cmdCihazIptal(it, user, ctx) {
 }
 
 async function cmdSoforler(it, user, ctx) {
-  const { db } = ctx;
+  const { db, env } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
   const filter = opt(it, "durum") ?? "active_all";
   const where = filter === "active" ? "m.status='active'" : filter === "archived" ? "m.status='archived'" : "m.status!='archived'";
   const rows = (await db.prepare(`SELECT m.full_name, m.discord_username, m.discord_id, m.status, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE ${where} ORDER BY COALESCE(r.position,999), m.full_name`).all()).results;
