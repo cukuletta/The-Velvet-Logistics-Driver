@@ -9,7 +9,7 @@ const CODE_TTL_MIN = 30;
 const PENDING_TTL_DAYS = 14;
 
 export const COMMANDS = [
-  { name: "kayit", type: 1, description: "Velvet Driver programındaki kodla şoför kaydını başlat",
+  { name: "kayit", type: 1, description: "Velvet Logistics - ELD programındaki kodla şoför kaydını başlat",
     options: [{ type: 3, name: "kod", description: "Programda görünen kod (örn. ABCD-2345)", required: true }] },
   { name: "kanal-ayarla", type: 1, description: "(Sahip) Bu kanalı bir amaç için ayarla",
     options: [{ type: 3, name: "amac", description: "Kanalın amacı", required: true,
