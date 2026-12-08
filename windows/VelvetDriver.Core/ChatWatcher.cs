@@ -88,13 +88,13 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
         using var sendLock = new SemaphoreSlim(1, 1);
         var nextId = 1;
         var contexts = new ConcurrentDictionary<string, (int ContextId, string? SessionId)>();
-        var pendingEvals = new ConcurrentDictionary<int, bool>();
+        var pendingEvals = new ConcurrentDictionary<int, string>();
         var lastSnapshots = new ConcurrentDictionary<string, List<string>>();
 
-        async Task SendCmdAsync(string method, object? @params = null, string? sessionId = null)
+        async Task SendCmdAsync(string method, object? @params = null, string? sessionId = null, string? contextKey = null)
         {
             var id = Interlocked.Increment(ref nextId);
-            if (method == "Runtime.evaluate") pendingEvals[id] = true;
+            if (method == "Runtime.evaluate" && contextKey is not null) pendingEvals[id] = contextKey;
             var payload = new Dictionary<string, object?> { ["id"] = id, ["method"] = method };
             if (@params is not null) payload["params"] = @params;
             if (!string.IsNullOrEmpty(sessionId)) payload["sessionId"] = sessionId;
@@ -129,7 +129,7 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                         expression = jsExpr,
                         contextId = kv.Value.ContextId,
                         returnByValue = true
-                    }, kv.Value.SessionId);
+                    }, kv.Value.SessionId, kv.Key);
                 }
                 await Task.Delay(1200, ct);
             }
@@ -160,9 +160,27 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                     p.TryGetProperty("context", out var ctxEl) &&
                     ctxEl.TryGetProperty("id", out var idEl))
                 {
-                    var cid = idEl.GetInt32();
-                    var key = $"{sessionId ?? "root"}:{cid}";
-                    contexts[key] = (cid, sessionId);
+                    var isDefault = true;
+                    if (ctxEl.TryGetProperty("auxData", out var aux) &&
+                        aux.TryGetProperty("isDefault", out var defEl) &&
+                        defEl.ValueKind is JsonValueKind.False)
+                    {
+                        isDefault = false;
+                    }
+                    if (isDefault)
+                    {
+                        var cid = idEl.GetInt32();
+                        var key = $"{sessionId ?? "root"}:{cid}";
+                        contexts[key] = (cid, sessionId);
+                    }
+                }
+                else if (method == "Runtime.executionContextDestroyed" &&
+                         root.TryGetProperty("params", out var dp) &&
+                         dp.TryGetProperty("executionContextId", out var didEl))
+                {
+                    var key = $"{sessionId ?? "root"}:{didEl.GetInt32()}";
+                    contexts.TryRemove(key, out _);
+                    lastSnapshots.TryRemove(key, out _);
                 }
                 else if (method == "Target.attachedToTarget" &&
                          root.TryGetProperty("params", out var tp) &&
@@ -174,7 +192,7 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                 }
             }
             else if (root.TryGetProperty("id", out var ridEl) &&
-                     pendingEvals.TryRemove(ridEl.GetInt32(), out _) &&
+                     pendingEvals.TryRemove(ridEl.GetInt32(), out var ctxKey) &&
                      root.TryGetProperty("result", out var resEl) &&
                      resEl.TryGetProperty("result", out var inner) &&
                      inner.TryGetProperty("value", out var valEl) &&
@@ -182,35 +200,36 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
             {
                 var rawText = valEl.GetString() ?? "";
                 if (string.IsNullOrEmpty(rawText)) continue;
-
-                var sessionKey = root.TryGetProperty("sessionId", out var sProp) ? (sProp.GetString() ?? "root") : "root";
-                ProcessDomText(sessionKey, rawText, lastSnapshots);
+                ProcessDomText(ctxKey, rawText, lastSnapshots);
             }
         }
 
         await pollTask;
     }
 
-    private void ProcessDomText(string sessionKey, string rawText, ConcurrentDictionary<string, List<string>> lastSnapshots)
+    private void ProcessDomText(string ctxKey, string rawText, ConcurrentDictionary<string, List<string>> lastSnapshots)
     {
-        var current = NormalizeLines(rawText);
-        if (!lastSnapshots.TryGetValue(sessionKey, out var prev))
+        var current = ExtractRelevantLines(rawText);
+        if (!lastSnapshots.TryGetValue(ctxKey, out var prev))
         {
-            lastSnapshots[sessionKey] = current;
+            lastSnapshots[ctxKey] = current.Select(x => x.CompareKey).ToList();
             return; // İlk açılışta eski mesajları sayma
         }
 
-        var overlap = FindOverlapCount(prev, current);
+        var currKeys = current.Select(x => x.CompareKey).ToList();
+        var overlap = FindOverlapCount(prev, currKeys);
         for (int i = overlap; i < current.Count; i++)
         {
-            OnNormalizedLine?.Invoke(current[i]);
+            var item = current[i];
+            var timeStr = item.DomTime ?? DateTimeOffset.UtcNow.ToOffset(TrOffset).ToString("HH:mm:ss");
+            OnNormalizedLine?.Invoke($"[{timeStr}] {item.Body}");
         }
-        lastSnapshots[sessionKey] = current;
+        lastSnapshots[ctxKey] = currKeys;
     }
 
-    private static List<string> NormalizeLines(string rawText)
+    private static List<(string CompareKey, string? DomTime, string Body)> ExtractRelevantLines(string rawText)
     {
-        var result = new List<string>();
+        var result = new List<(string, string?, string)>();
         var lines = rawText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         string? pendingTime = null;
         foreach (var l in lines)
@@ -225,15 +244,16 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
             var tm = TimePrefixRegex.Match(l);
             if (tm.Success)
             {
-                result.Add($"[{tm.Groups[1].Value}] {tm.Groups[2].Value}");
+                var body = tm.Groups[2].Value.Trim();
+                if (IsTruckingRelevant(body))
+                {
+                    result.Add(($"{tm.Groups[1].Value}|{body}", tm.Groups[1].Value, body));
+                }
                 pendingTime = null;
             }
-            else if (l.Contains("KAMYONCU:", StringComparison.OrdinalIgnoreCase) ||
-                     l.Contains("kamyonculuk", StringComparison.OrdinalIgnoreCase) ||
-                     l.Contains("rotan", StringComparison.OrdinalIgnoreCase))
+            else if (IsTruckingRelevant(l))
             {
-                var trTime = pendingTime ?? DateTimeOffset.UtcNow.ToOffset(TrOffset).ToString("HH:mm:ss");
-                result.Add($"[{trTime}] {l}");
+                result.Add(($"{pendingTime ?? ""}|{l}", pendingTime, l));
                 pendingTime = null;
             }
             else
@@ -243,6 +263,11 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
         }
         return result;
     }
+
+    private static bool IsTruckingRelevant(string line) =>
+        line.Contains("KAMYONCU:", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("kamyonculuk", StringComparison.OrdinalIgnoreCase) ||
+        line.Contains("rotan", StringComparison.OrdinalIgnoreCase);
 
     private static int FindOverlapCount(List<string> prev, List<string> curr)
     {
