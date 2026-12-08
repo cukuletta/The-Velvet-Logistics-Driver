@@ -56,10 +56,32 @@ CREATE TABLE IF NOT EXISTS companies (
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL UNIQUE,
   discord_channel_id TEXT UNIQUE,
+  owner_name TEXT,
+  commission_type TEXT NOT NULL DEFAULT 'percent',
+  commission_value REAL NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'archived')),
   created_by TEXT NOT NULL,
   created_at TEXT NOT NULL,
   completed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  company_name_snapshot TEXT NOT NULL,
+  owner_name_snapshot TEXT,
+  commission_type TEXT NOT NULL DEFAULT 'percent',
+  commission_value REAL NOT NULL DEFAULT 0,
+  requested_cartons INTEGER,
+  delivered_cartons INTEGER NOT NULL DEFAULT 0,
+  discord_channel_id TEXT,
+  summary_message_id TEXT,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'canceled')),
+  payment_status TEXT NOT NULL DEFAULT 'pending' CHECK (payment_status IN ('pending', 'paid')),
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  paid_by TEXT,
+  paid_at TEXT,
+  created_by TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS dispatches (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,6 +91,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
   device_id INTEGER REFERENCES devices(id),
   vehicle_code TEXT NOT NULL REFERENCES vehicles(vehicle_code),
   company_id INTEGER REFERENCES companies(id),
+  order_id INTEGER REFERENCES orders(id),
   company_name_snapshot TEXT NOT NULL,
   dispatch_type TEXT NOT NULL DEFAULT 'partner' CHECK (dispatch_type IN ('partner', 'free_market')),
   started_at TEXT NOT NULL,
