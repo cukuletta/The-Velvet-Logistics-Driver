@@ -17,6 +17,35 @@ jobs:
       - name: Download code
         run: git clone --depth 1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
 
+      - name: Generate app.ico from logo.png
+        shell: powershell
+        run: |
+          $pngPath = "windows/VelvetDriver.App/Assets/logo.png"
+          $icoPath = "windows/VelvetDriver.App/Assets/app.ico"
+          if (Test-Path $pngPath) {
+            Add-Type -AssemblyName System.Drawing
+            $src = [System.Drawing.Image]::FromFile((Resolve-Path $pngPath))
+            $bmp = New-Object System.Drawing.Bitmap(256, 256)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $g.DrawImage($src, 0, 0, 256, 256)
+            $g.Dispose()
+            $src.Dispose()
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            $pngBytes = $ms.ToArray()
+            $ms.Dispose()
+            $fs = [System.IO.File]::Create($icoPath)
+            $bw = New-Object System.IO.BinaryWriter($fs)
+            $bw.Write([UInt16]0); $bw.Write([UInt16]1); $bw.Write([UInt16]1)
+            $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0); $bw.Write([byte]0)
+            $bw.Write([UInt16]1); $bw.Write([UInt16]32)
+            $bw.Write([UInt32]$pngBytes.Length); $bw.Write([UInt32]22)
+            $bw.Write($pngBytes)
+            $bw.Close(); $fs.Close()
+          }
+
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
@@ -27,8 +56,8 @@ jobs:
       - name: Publish single-file EXE
         run: dotnet publish windows/VelvetDriver.App/VelvetDriver.App.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish_out
 
-      - name: Upload VelvetDriver.exe
+      - name: Upload VelvetLogisticsELD.exe
         uses: actions/upload-artifact@v4
         with:
-          name: VelvetDriver-Windows-x64
-          path: publish_out/VelvetDriver.exe
+          name: VelvetLogistics-ELD-Windows-x64
+          path: publish_out/VelvetLogisticsELD.exe
