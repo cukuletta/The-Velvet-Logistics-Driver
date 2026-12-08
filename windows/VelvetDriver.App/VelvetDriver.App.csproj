@@ -5,13 +5,17 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <AssemblyName>VelvetDriver</AssemblyName>
-    <Product>Velvet Driver</Product>
+    <AssemblyName>VelvetLogisticsELD</AssemblyName>
+    <Product>Velvet Logistics - ELD</Product>
     <Company>The Velvet Logistics</Company>
-    <Version>1.0.0</Version>
+    <Authors>The Velvet Logistics</Authors>
+    <Copyright>Copyright © 2026 The Velvet Logistics</Copyright>
+    <Version>1.1.0</Version>
+    <ApplicationIcon Condition="Exists('Assets\app.ico')">Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <ProjectReference Include="..\VelvetDriver.Core\VelvetDriver.Core.csproj" />
+    <Resource Include="Assets\logo.png" Condition="Exists('Assets\logo.png')" />
   </ItemGroup>
 </Project>
