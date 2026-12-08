@@ -9,7 +9,7 @@
     <Product>Velvet Logistics - ELD</Product>
     <Company>The Velvet Logistics</Company>
     <Authors>The Velvet Logistics</Authors>
-    <Copyright>Copyright © 2026 The Velvet Logistics</Copyright>
+    <Copyright>Copyright © 2027 The Velvet Logistics - madebycukuletta</Copyright>
     <Version>1.1.0</Version>
     <ApplicationIcon Condition="Exists('Assets\app.ico')">Assets\app.ico</ApplicationIcon>
   </PropertyGroup>
