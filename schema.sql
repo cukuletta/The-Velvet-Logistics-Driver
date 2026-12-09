@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS companies (
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL UNIQUE,
   discord_channel_id TEXT UNIQUE,
+  partner_role_id TEXT,
   owner_name TEXT,
   commission_type TEXT NOT NULL DEFAULT 'percent',
   commission_value REAL NOT NULL DEFAULT 0,
