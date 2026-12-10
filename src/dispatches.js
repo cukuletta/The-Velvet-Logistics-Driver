@@ -249,7 +249,7 @@ export function shipmentMessage(d, extras = {}) {
 
   return {
     embeds: [{
-      title: `Sevkiyat Logu #${d.id} · ${stateLabel}`,
+      title: `Sevkiyat Logu · ${stateLabel}`,
       color,
       fields,
       footer: { text: extras.footerNote ?? `Kaynak: ${d.source_kind ?? "velvet_driver"}` },
