@@ -262,7 +262,7 @@ export function shipmentMessage(d, extras = {}) {
 function partnerChannelMessage(d) {
   return {
     embeds: [{
-      title: `📦 Teslimat Bilgilendirmesi #${d.id}`,
+      title: `📦 Teslimat Bilgilendirmesi`,
       color: 0x2ecc71,
       fields: [
         { name: "Personel Adı", value: d.full_name, inline: true },
