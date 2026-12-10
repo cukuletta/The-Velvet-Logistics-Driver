@@ -263,12 +263,12 @@ test("şirket/sipariş: üye bazlı kanal izni -> onaylı log aktif kanala gider
   const doneRes = await handleInteraction(cmd("sevkiyat-tamamla", [{ name: "sevkiyat", value: "1" }], user(OWNER, "o")), c.ctx);
   assert.match(doneRes.data.content, /20 koli/);
   assert.match(doneRes.data.content, /\$2,000/);
+  assert.equal(c.calls.some((x) => x.method === "PATCH" && x.body?.parent_id === "CAT_DONE"), false);
 
+  const paid = await handleInteraction(btn("order:paid:1", user(OWNER, "o")), c.ctx);
   const chRename = c.calls.find((x) => x.method === "PATCH" && x.body?.parent_id === "CAT_DONE");
   assert.ok(chRename);
   assert.equal(chRename.body.name, "elorence-perfume-03-12-2026");
-
-  const paid = await handleInteraction(btn("order:paid:1", user(OWNER, "o")), c.ctx);
   assert.equal(paid.type, 7);
   assert.deepEqual(paid.data.components, []);
   assert.match(paid.data.embeds[0].fields.find((f) => f.name === "Ödeme Durumu").value, /ÖDEME ALINDI/);
