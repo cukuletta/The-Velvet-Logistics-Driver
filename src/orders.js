@@ -89,7 +89,7 @@ export function activeOrderMessage(o) {
   const targetText = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli (Temsili)` : `${o.delivered_cartons} koli (Açık sipariş)`;
   return {
     embeds: [{
-      title: `🚚 Aktif Sevkiyat #${o.id} — ${o.company_name_snapshot}`,
+      title: `🚚 Aktif Sevkiyat — ${o.company_name_snapshot}`,
       color: 0x3498db,
       fields: [
         { name: "İşletme Ünvanı", value: o.company_name_snapshot, inline: true },
@@ -114,7 +114,7 @@ export function completedOrderMessage(o) {
 
   return {
     embeds: [{
-      title: `📦 Sevkiyat Özeti #${o.id} — ${o.company_name_snapshot}`,
+      title: `📦 Sevkiyat Özeti — ${o.company_name_snapshot}`,
       color: paid ? 0x2ecc71 : 0xf1c40f,
       fields: [
         { name: "İşletme Ünvanı", value: o.company_name_snapshot, inline: true },
