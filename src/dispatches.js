@@ -28,6 +28,16 @@ export const DISPATCH_COMMANDS = [
   { name: "son-teslimatlar", type: 1, description: "(Yönetim) Tüm şoförlerin en son onaylı teslimatını listele" },
   { name: "veri-durumu", type: 1, description: "(Yönetim) Sevkiyat doğrulama ve veri kapsama özeti" },
   { name: "teslimat-inceleme", type: 1, description: "(Yönetim) Onay/inceleme bekleyen sevkiyatları listele" },
+  { name: "manuel-sevkiyat", type: 1, description: "Program kullanmadan manuel teslimat bildirimi gönder",
+    options: [
+      { type: 3, name: "arac", description: "Kullandığın araç", required: true, autocomplete: true },
+      { type: 3, name: "hedef", description: "Anlaşmalı firma seç veya serbest piyasa işletme adını yaz", required: true, autocomplete: true },
+      { type: 4, name: "koli", description: "Teslim edilen toplam koli adedi", required: true },
+      { type: 3, name: "baslangic_saati", description: "Örn: 23:45 veya 01.12.2026 23:45", required: true },
+      { type: 3, name: "bitis_saati", description: "Örn: 01:10 veya 02.12.2026 01:10", required: true },
+      { type: 4, name: "kosu_sayisi", description: "Kaç tur/koşu attın? (isteğe bağlı)", required: false },
+    ],
+  },
 ];
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
