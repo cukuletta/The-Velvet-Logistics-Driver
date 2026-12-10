@@ -35,7 +35,6 @@ export const DISPATCH_COMMANDS = [
       { type: 4, name: "koli", description: "Teslim edilen toplam koli adedi", required: true },
       { type: 3, name: "baslangic_saati", description: "Örn: 23:45 veya 01.12.2026 23:45", required: true },
       { type: 3, name: "bitis_saati", description: "Örn: 01:10 veya 02.12.2026 01:10", required: true },
-      { type: 4, name: "kosu_sayisi", description: "Kaç tur/koşu attın? (isteğe bağlı)", required: false },
     ],
   },
 ];
@@ -794,11 +793,7 @@ async function cmdManuelSevkiyat(it, user, ctx) {
   const koli = opt(it, "koli");
   if (!Number.isInteger(koli) || koli < 1 || koli > 100000) return reply("Koli sayısı 1 ile 100.000 arasında tam sayı olmalı.");
 
-  const kosuOpt = opt(it, "kosu_sayisi");
-  if (kosuOpt !== undefined && (!Number.isInteger(kosuOpt) || kosuOpt < 1 || kosuOpt > 1000))
-    return reply("Koşu sayısı 1 ile 1000 arasında tam sayı olmalı.");
-  const runCount = kosuOpt ?? (koli <= vehicle.capacity_cartons ? 1 : 0);
-
+  const runCount = koli <= vehicle.capacity_cartons ? 1 : 0;
   const curNow = now();
   const trToday = toTrDate(curNow);
   const startParsed = parseTrClockInput(opt(it, "baslangic_saati"), trToday);
@@ -817,9 +812,6 @@ async function cmdManuelSevkiyat(it, user, ctx) {
   const warnings = [];
   if (prevCounter < vehicle.min_deliveries) {
     warnings.push(`Seviye uyumsuzluğu: mevcut sayaç (${prevCounter}), ${vehicle.display_name} için gereken ${vehicle.min_deliveries} teslimatın altında.`);
-  }
-  if (kosuOpt !== undefined && koli > vehicle.capacity_cartons * kosuOpt) {
-    warnings.push(`Teslim edilen (${koli}), ${kosuOpt} koşuluk araç kapasitesini (${vehicle.capacity_cartons * kosuOpt}) aşıyor.`);
   }
 
   const dispatchId = `manuel-${crypto.randomUUID()}`;
