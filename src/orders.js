@@ -402,7 +402,7 @@ export async function handleOrderButton(it, user, ctx, action, id) {
           ]);
         }
       }
-    } catch { }
+    } catch (e) { console.error("ORDER_PAID_ERR:", e); }
   }
 
   return { type: 7, data: completedOrderMessage(updated) };
