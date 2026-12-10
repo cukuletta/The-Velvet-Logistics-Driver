@@ -138,7 +138,7 @@ async function claimRegistration(db, code, user, now) {
 
 export function approvalMessage(reg, decision = null, selectedRole = null) {
   const embed = {
-    title: decision ? `Şoför kaydı #${reg.id} — ${decision.state === "approved" ? "Onaylandı" : "Reddedildi"}` : `Yeni şoför kaydı #${reg.id}`,
+    title: decision ? `Şoför kaydı — ${decision.state === "approved" ? "Onaylandı" : "Reddedildi"}` : `Yeni şoför kaydı`,
     color: decision ? (decision.state === "approved" ? 0x2ecc71 : 0xe74c3c) : 0xf1c40f,
     fields: [
       { name: "Ad Soyad", value: reg.full_name, inline: true },
