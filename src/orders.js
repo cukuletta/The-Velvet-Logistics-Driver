@@ -287,26 +287,14 @@ async function cmdSevkiyatTamamla(it, user, ctx) {
     .bind(cartons, commType, commVal, at.toISOString(), order.id).run();
 
   const updated = await db.prepare("SELECT * FROM orders WHERE id=?").bind(order.id).first();
-  const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(updated.company_id).first();
-  const completedCat = await getSetting(db, "completed_category_id");
-  const guildId = it.guild_id ?? env.GUILD_ID;
   let channelNote = "";
 
   if (updated.discord_channel_id && rest) {
     try {
-      const newName = `${slugChannel(updated.company_name_snapshot)}-${fmtTrChannelDate(at)}`;
-      const patchBody = {
-        name: newName,
-        ...(completedCat ? { parent_id: completedCat } : {}),
-      };
-      if (completedCat) {
-        patchBody.permission_overwrites = await buildOrderOverwrites(db, rest, guildId, env.DISCORD_APPLICATION_ID, completedCat, comp);
-      }
-      await rest("PATCH", `/channels/${updated.discord_channel_id}`, patchBody);
       await rest("POST", `/channels/${updated.discord_channel_id}/messages`, completedOrderMessage(updated));
-      channelNote = ` <#${updated.discord_channel_id}> tamamlananlara taşındı ve ödeme kartı gönderildi.`;
+      channelNote = ` <#${updated.discord_channel_id}> kanalına ödeme kartı gönderildi (ödeme alınana kadar aktifte kalır).`;
     } catch {
-      channelNote = " (Not: Kanal taşınamadı veya mesaj atılamadı — botun 'Kanalları Yönet' iznini kontrol et.)";
+      channelNote = " (Not: Ödeme kartı gönderilemedi — botun mesaj iznini kontrol et.)";
     }
   }
 
@@ -375,7 +363,7 @@ export async function handleOrderCommand(it, user, ctx) {
 }
 
 export async function handleOrderButton(it, user, ctx, action, id) {
-  const { db, env, now } = ctx;
+  const { db, env, rest, now } = ctx;
   if (!isOwner(env, user.id)) return reply("Ödeme durumunu yalnızca sunucu sahibi onaylayabilir.");
   if (action !== "paid") return reply("Bilinmeyen işlem.");
 
@@ -387,6 +375,24 @@ export async function handleOrderButton(it, user, ctx, action, id) {
   await db.prepare("UPDATE orders SET payment_status='paid', paid_by=?, paid_at=? WHERE id=?").bind(String(user.id), at.toISOString(), order.id).run();
   await audit(db, at, user.id, "order_paid", `order:${order.id}`, null);
   const updated = await db.prepare("SELECT * FROM orders WHERE id=?").bind(order.id).first();
+
+  if (updated.discord_channel_id && rest) {
+    try {
+      const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(updated.company_id).first();
+      const completedCat = await getSetting(db, "completed_category_id");
+      const guildId = it.guild_id ?? env.GUILD_ID;
+      const newName = `${slugChannel(updated.company_name_snapshot)}-${fmtTrChannelDate(updated.completed_at ?? at)}`;
+      const patchBody = {
+        name: newName,
+        ...(completedCat ? { parent_id: completedCat } : {}),
+      };
+      if (completedCat) {
+        patchBody.permission_overwrites = await buildOrderOverwrites(db, rest, guildId, env.DISCORD_APPLICATION_ID, completedCat, comp);
+      }
+      await rest("PATCH", `/channels/${updated.discord_channel_id}`, patchBody);
+    } catch { }
+  }
+
   return { type: 7, data: completedOrderMessage(updated) };
 }
 
