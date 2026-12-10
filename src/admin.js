@@ -238,6 +238,14 @@ export async function handleAutocomplete(it, ctx) {
       .bind(`%${q}%`, `%${q}%`).all()).results;
     return { type: 8, data: { choices: rows.map((c) => ({ name: c.name.slice(0, 100), value: String(c.id) })) } };
   }
+  if (focused.name === "hedef") {
+    const rows = (await db.prepare("SELECT id, name FROM companies WHERE status='active' AND (lower(name) LIKE ? OR code LIKE ?) ORDER BY name LIMIT 25")
+      .bind(`%${q}%`, `%${q}%`).all()).results;
+    return {
+      type: 8,
+      data: { choices: rows.map((c) => ({ name: `🏢 ${c.name}`.slice(0, 100), value: String(c.id) })) },
+    };
+  }
   if (focused.name === "sevkiyat") {
     const rows = (await db.prepare("SELECT id, company_name_snapshot, delivered_cartons, requested_cartons FROM orders WHERE status='active' AND lower(company_name_snapshot) LIKE ? ORDER BY id DESC LIMIT 25")
       .bind(`%${q}%`).all()).results;
