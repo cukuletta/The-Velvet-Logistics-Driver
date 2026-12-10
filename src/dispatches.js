@@ -744,6 +744,117 @@ async function cmdTeslimatInceleme(it, user, ctx) {
   });
 }
 
+function parseTrClockInput(raw, fallbackTrDate) {
+  const s = String(raw ?? "").trim();
+  const full = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2})[:.](\d{2})$/.exec(s);
+  if (full) {
+    const [, dd, mm, yyyy, hh, mi] = full.map(Number);
+    if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || hh > 23 || mi > 59) return null;
+    return { ms: Date.UTC(yyyy, mm - 1, dd, hh, mi, 0) - TR_OFFSET_MS, hasDate: true, y: yyyy, m: mm - 1, d: dd };
+  }
+  const hm = /^(\d{1,2})[:.](\d{2})$/.exec(s);
+  if (hm) {
+    const hh = Number(hm[1]);
+    const mi = Number(hm[2]);
+    if (hh > 23 || mi > 59) return null;
+    const y = fallbackTrDate.getUTCFullYear();
+    const m = fallbackTrDate.getUTCMonth();
+    const d = fallbackTrDate.getUTCDate();
+    return { ms: Date.UTC(y, m, d, hh, mi, 0) - TR_OFFSET_MS, hasDate: false, y, m, d };
+  }
+  return null;
+}
+
+async function cmdManuelSevkiyat(it, user, ctx) {
+  const { db, rest, now } = ctx;
+  const uname = String(user.username ?? "").trim().replace(/^@/, "").toLowerCase();
+  let member = await db.prepare("SELECT * FROM members WHERE discord_id=? AND status!='archived'").bind(String(user.id)).first();
+  if (!member && uname) {
+    member = await db.prepare("SELECT * FROM members WHERE discord_id IS NULL AND lower(discord_username)=? AND status!='archived'").bind(uname).first();
+    if (member) {
+      await db.prepare("UPDATE members SET discord_id=?, status='active', activated_at=COALESCE(activated_at,?) WHERE id=?")
+        .bind(String(user.id), now().toISOString(), member.id).run();
+    }
+  }
+  if (!member) return reply("Kadroda kaydın bulunamadı. Önce yöneticiden /sofor-ekle ile seni eklemesini iste.");
+
+  const vq = String(opt(it, "arac") ?? "").trim();
+  const vehicle = await db.prepare("SELECT * FROM vehicles WHERE active=1 AND (vehicle_code=? OR lower(display_name)=lower(?))").bind(vq, vq).first();
+  if (!vehicle) return reply("Geçersiz veya pasif araç.");
+
+  const hedef = String(opt(it, "hedef") ?? "").trim().replace(/\s+/g, " ");
+  if (hedef.length < 1 || hedef.length > 80) return reply("Hedef firma/işletme adı geçersiz.");
+  const comp = /^\d+$/.test(hedef)
+    ? await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(hedef)).first()
+    : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?) AND status='active'").bind(hedef).first();
+  const dispatchType = comp ? "partner" : "free_market";
+  const companyName = comp ? comp.name : hedef;
+  if (!comp && hedef.length < 2) return reply("Serbest piyasa işletme adı en az 2 karakter olmalı.");
+
+  const koli = opt(it, "koli");
+  if (!Number.isInteger(koli) || koli < 1 || koli > 100000) return reply("Koli sayısı 1 ile 100.000 arasında tam sayı olmalı.");
+
+  const kosuOpt = opt(it, "kosu_sayisi");
+  if (kosuOpt !== undefined && (!Number.isInteger(kosuOpt) || kosuOpt < 1 || kosuOpt > 1000))
+    return reply("Koşu sayısı 1 ile 1000 arasında tam sayı olmalı.");
+  const runCount = kosuOpt ?? (koli <= vehicle.capacity_cartons ? 1 : 0);
+
+  const curNow = now();
+  const trToday = toTrDate(curNow);
+  const startParsed = parseTrClockInput(opt(it, "baslangic_saati"), trToday);
+  if (!startParsed) return reply("Başlangıç saati geçersiz. Örnek: `23:45` veya `01.12.2026 23:45`");
+  let startMs = startParsed.ms;
+  if (!startParsed.hasDate && startMs > curNow.getTime() + 15 * 60000) startMs -= 86400 * 1000;
+
+  const endRefTr = toTrDate(new Date(startMs));
+  const endParsed = parseTrClockInput(opt(it, "bitis_saati"), endRefTr);
+  if (!endParsed) return reply("Bitiş saati geçersiz. Örnek: `01:10` veya `02.12.2026 01:10`");
+  let endMs = endParsed.ms;
+  if (!endParsed.hasDate && endMs < startMs) endMs += 86400 * 1000;
+  if (endMs < startMs) return reply("Bitiş zamanı başlangıçtan önce olamaz.");
+
+  const prevCounter = await getDriverCurrentCounter(db, member.id, member.counter_baseline);
+  const warnings = [];
+  if (prevCounter < vehicle.min_deliveries) {
+    warnings.push(`Seviye uyumsuzluğu: mevcut sayaç (${prevCounter}), ${vehicle.display_name} için gereken ${vehicle.min_deliveries} teslimatın altında.`);
+  }
+  if (kosuOpt !== undefined && koli > vehicle.capacity_cartons * kosuOpt) {
+    warnings.push(`Teslim edilen (${koli}), ${kosuOpt} koşuluk araç kapasitesini (${vehicle.capacity_cartons * kosuOpt}) aşıyor.`);
+  }
+
+  const dispatchId = `manuel-${crypto.randomUUID()}`;
+  const ins = await db.prepare(`
+    INSERT INTO dispatches (
+      dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type,
+      started_at, completed_at, loaded_cartons, delivered_cartons, run_count, canceled_count,
+      status, verification, source_kind, warnings, received_at
+    ) VALUES (?,?,?,?,?,?,?, ?,?,?,?,?, 'completed','needs_review','manuel_discord',?,?)
+  `).bind(
+    dispatchId, member.id, vehicle.vehicle_code, comp?.id ?? null, companyName, dispatchType,
+    new Date(startMs).toISOString(), new Date(endMs).toISOString(), koli, koli, runCount, 0,
+    JSON.stringify(warnings), curNow.toISOString()
+  ).run();
+  const id = ins.meta.last_row_id;
+
+  const logChannel = await getSetting(db, "shipment_log_channel_id");
+  if (logChannel && rest) {
+    const view = {
+      id, discord_id: member.discord_id ?? String(user.id), full_name: member.full_name,
+      dispatch_type: dispatchType, company_name_snapshot: companyName,
+      vehicle_name: vehicle.display_name, capacity_cartons: vehicle.capacity_cartons,
+      delivered_cartons: koli, run_count: runCount, canceled_count: 0,
+      started_at: new Date(startMs).toISOString(), completed_at: new Date(endMs).toISOString(),
+      order_counter_start: null, order_counter_end: null,
+      verification: "needs_review", source_kind: "manuel_discord", warnings,
+    };
+    try {
+      const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: comp?.discord_channel_id }));
+      await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
+    } catch { }
+  }
+  return reply(`Manuel sevkiyat bildirimin iletildi ✅ (${companyName} • ${koli} koli)`);
+}
+
 export async function handleDispatchCommand(it, user, ctx) {
   switch (it.data?.name) {
     case "rapor": return cmdRapor(it, user, ctx);
@@ -752,6 +863,7 @@ export async function handleDispatchCommand(it, user, ctx) {
     case "son-teslimatlar": return cmdSonTeslimatlar(it, user, ctx);
     case "veri-durumu": return cmdVeriDurumu(it, user, ctx);
     case "teslimat-inceleme": return cmdTeslimatInceleme(it, user, ctx);
+    case "manuel-sevkiyat": return cmdManuelSevkiyat(it, user, ctx);
     default: return null;
   }
 }
