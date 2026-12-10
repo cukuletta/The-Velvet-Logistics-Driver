@@ -390,6 +390,18 @@ export async function handleOrderButton(it, user, ctx, action, id) {
         patchBody.permission_overwrites = await buildOrderOverwrites(db, rest, guildId, env.DISCORD_APPLICATION_ID, completedCat, comp);
       }
       await rest("PATCH", `/channels/${updated.discord_channel_id}`, patchBody);
+      if (completedCat) {
+        const allChannels = await rest("GET", `/guilds/${guildId}/channels`);
+        if (Array.isArray(allChannels)) {
+          const siblings = allChannels
+            .filter((c) => c.type === 0 && String(c.parent_id) === String(completedCat) && String(c.id) !== String(updated.discord_channel_id))
+            .sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+          await rest("PATCH", `/guilds/${guildId}/channels`, [
+            { id: String(updated.discord_channel_id), position: 0 },
+            ...siblings.map((c, i) => ({ id: String(c.id), position: i + 1 })),
+          ]);
+        }
+      }
     } catch { }
   }
 
