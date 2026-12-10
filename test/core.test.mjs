@@ -298,3 +298,24 @@ test("HTTP /setup yeni tüm komutları kaydeder", async () => {
     assert.ok(names.includes(k), `Eksik komut: ${k}`);
   }
 });
+
+test("manuel-sevkiyat: kadro şoförü program indirmeden bildirim gönderebilir, yabancı reddedilir", async () => {
+  const c = makeCtx();
+  await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
+  await handleInteraction(cmd("sofor-ekle", [{ name: "ad_soyad", value: "Deniz Aras" }, { name: "kullanici", value: "901" }], user(OWNER, "o"), "CH1", { users: { "901": { id: "901", username: "denizaras" } } }), c.ctx);
+
+  const foreign = await handleInteraction(cmd("manuel-sevkiyat", [
+    { name: "arac", value: "imperial_ev" }, { name: "hedef", value: "24/7 Market" },
+    { name: "koli", value: 5 }, { name: "baslangic_saati", value: "23:45" }, { name: "bitis_saati", value: "00:15" },
+  ], user("999", "yabanci")), c.ctx);
+  assert.match(foreign.data.content, /Kadroda kaydın bulunamadı/);
+
+  const ok = await handleInteraction(cmd("manuel-sevkiyat", [
+    { name: "arac", value: "imperial_ev" }, { name: "hedef", value: "24/7 Market" },
+    { name: "koli", value: 5 }, { name: "baslangic_saati", value: "23:45" }, { name: "bitis_saati", value: "00:15" },
+  ], user("901", "denizaras")), c.ctx);
+  assert.match(ok.data.content, /iletildi/);
+  const shipMsg = c.calls.find((x) => x.path === "/channels/CH_SHIP/messages");
+  assert.ok(shipMsg);
+  assert.match(shipMsg.body.embeds[0].footer.text, /manuel_discord/);
+});
