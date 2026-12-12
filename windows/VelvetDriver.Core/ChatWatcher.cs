@@ -7,6 +7,107 @@ using System.Text.RegularExpressions;
 
 namespace VelvetDriver.Core;
 
+public sealed class DomLineTracker
+{
+    private readonly List<string> _history = new();
+    private bool _initialized;
+
+    public IReadOnlyList<int> FeedSnapshot(IReadOnlyList<string> currKeys)
+    {
+        if (!_initialized)
+        {
+            _initialized = true;
+            _history.AddRange(currKeys);
+            TrimHistory();
+            return Array.Empty<int>();
+        }
+
+        if (currKeys.Count == 0) return Array.Empty<int>();
+
+        var startIdx = FindNewTailStart(_history, currKeys);
+        if (startIdx >= currKeys.Count) return Array.Empty<int>();
+
+        var emitted = new List<int>();
+        for (int i = startIdx; i < currKeys.Count; i++)
+        {
+            _history.Add(currKeys[i]);
+            emitted.Add(i);
+        }
+        TrimHistory();
+        return emitted;
+    }
+
+    private void TrimHistory()
+    {
+        if (_history.Count > 500)
+            _history.RemoveRange(0, _history.Count - 500);
+    }
+
+    private static int FindNewTailStart(List<string> history, IReadOnlyList<string> curr)
+    {
+        // 1. Normal durum: history'nin sonu curr'un başıyla örtüşüyor
+        int maxOverlap = Math.Min(history.Count, curr.Count);
+        for (int k = maxOverlap; k >= 1; k--)
+        {
+            bool match = true;
+            int hStart = history.Count - k;
+            for (int i = 0; i < k; i++)
+            {
+                if (!string.Equals(history[hStart + i], curr[i], StringComparison.Ordinal))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return k;
+        }
+
+        // 2. Yukarı kaydırma / anlık yenileme: curr tamamen history'nin içinde zaten varsa hiç ekleme
+        if (curr.Count >= 2 && ContainsSubsequence(history, curr))
+            return curr.Count;
+
+        // 3. Üstten eski satır geri gelmişse: history'nin son k satırının curr içinde bittiği yeri bul
+        for (int k = maxOverlap; k >= 2; k--)
+        {
+            int hStart = history.Count - k;
+            for (int cStart = curr.Count - k; cStart >= 0; cStart--)
+            {
+                bool match = true;
+                for (int i = 0; i < k; i++)
+                {
+                    if (!string.Equals(history[hStart + i], curr[cStart + i], StringComparison.Ordinal))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) return cStart + k;
+            }
+        }
+
+        return 0;
+    }
+
+    private static bool ContainsSubsequence(List<string> haystack, IReadOnlyList<string> needle)
+    {
+        if (needle.Count > haystack.Count) return false;
+        for (int start = haystack.Count - needle.Count; start >= 0; start--)
+        {
+            bool match = true;
+            for (int i = 0; i < needle.Count; i++)
+            {
+                if (!string.Equals(haystack[start + i], needle[i], StringComparison.Ordinal))
+                {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) return true;
+        }
+        return false;
+    }
+}
+
 public sealed class FiveMNuiWatcher : IAsyncDisposable
 {
     private static readonly Regex TimePrefixRegex = new(@"^\[?(\d{2}:\d{2}:\d{2})\]?\s*(.*)$", RegexOptions.Compiled);
@@ -89,7 +190,7 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
         var nextId = 1;
         var contexts = new ConcurrentDictionary<string, (int ContextId, string? SessionId)>();
         var pendingEvals = new ConcurrentDictionary<int, string>();
-        var lastSnapshots = new ConcurrentDictionary<string, List<string>>();
+        var trackers = new ConcurrentDictionary<string, DomLineTracker>();
 
         async Task SendCmdAsync(string method, object? @params = null, string? sessionId = null, string? contextKey = null)
         {
@@ -180,7 +281,7 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                 {
                     var key = $"{sessionId ?? "root"}:{didEl.GetInt32()}";
                     contexts.TryRemove(key, out _);
-                    lastSnapshots.TryRemove(key, out _);
+                    trackers.TryRemove(key, out _);
                 }
                 else if (method == "Target.attachedToTarget" &&
                          root.TryGetProperty("params", out var tp) &&
@@ -200,31 +301,24 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
             {
                 var rawText = valEl.GetString() ?? "";
                 if (string.IsNullOrEmpty(rawText)) continue;
-                ProcessDomText(ctxKey, rawText, lastSnapshots);
+                ProcessDomText(ctxKey, rawText, trackers);
             }
         }
 
         await pollTask;
     }
 
-    private void ProcessDomText(string ctxKey, string rawText, ConcurrentDictionary<string, List<string>> lastSnapshots)
+    private void ProcessDomText(string ctxKey, string rawText, ConcurrentDictionary<string, DomLineTracker> trackers)
     {
         var current = ExtractRelevantLines(rawText);
-        if (!lastSnapshots.TryGetValue(ctxKey, out var prev))
-        {
-            lastSnapshots[ctxKey] = current.Select(x => x.CompareKey).ToList();
-            return; // İlk açılışta eski mesajları sayma
-        }
-
+        var tracker = trackers.GetOrAdd(ctxKey, _ => new DomLineTracker());
         var currKeys = current.Select(x => x.CompareKey).ToList();
-        var overlap = FindOverlapCount(prev, currKeys);
-        for (int i = overlap; i < current.Count; i++)
+        foreach (var i in tracker.FeedSnapshot(currKeys))
         {
             var item = current[i];
             var timeStr = item.DomTime ?? DateTimeOffset.UtcNow.ToOffset(TrOffset).ToString("HH:mm:ss");
             OnNormalizedLine?.Invoke($"[{timeStr}] {item.Body}");
         }
-        lastSnapshots[ctxKey] = currKeys;
     }
 
     private static List<(string CompareKey, string? DomTime, string Body)> ExtractRelevantLines(string rawText)
@@ -268,26 +362,6 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
         line.Contains("KAMYONCU:", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("kamyonculuk", StringComparison.OrdinalIgnoreCase) ||
         line.Contains("rotan", StringComparison.OrdinalIgnoreCase);
-
-    private static int FindOverlapCount(List<string> prev, List<string> curr)
-    {
-        int maxOverlap = Math.Min(prev.Count, curr.Count);
-        for (int k = maxOverlap; k >= 1; k--)
-        {
-            bool match = true;
-            int prevStart = prev.Count - k;
-            for (int i = 0; i < k; i++)
-            {
-                if (!string.Equals(prev[prevStart + i], curr[i], StringComparison.Ordinal))
-                {
-                    match = false;
-                    break;
-                }
-            }
-            if (match) return k;
-        }
-        return 0;
-    }
 
     public async ValueTask DisposeAsync()
     {
