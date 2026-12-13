@@ -163,7 +163,8 @@ public sealed class ActiveTripTracker
     {
         _sessionOpenedAtUtc = openedAtUtc ?? DateTimeOffset.UtcNow;
     }
-
+    private static readonly System.Text.RegularExpressions.Regex RemainingSlotRegex = new(@"aracında\s+(\d+)\s+kasa alanı kaldı", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+    private readonly HashSet<int> _currentRunLoadedSlots = new();
     public int LoadedCartons { get; private set; }
     public int DeliveredCartons { get; private set; }
     public int CompletedRuns { get; private set; }
@@ -174,6 +175,13 @@ public sealed class ActiveTripTracker
 
     public bool AddEvent(ParsedTruckingEvent ev)
     {
+        if (ev.Kind == TruckingEventKind.CrateLoaded)
+        {
+            var m = RemainingSlotRegex.Match(ev.RawLine);
+            if (m.Success && int.TryParse(m.Groups[1].Value, out var slot) && !_currentRunLoadedSlots.Add(slot))
+                return false;
+        }
+
         _events.Add(ev);
         switch (ev.Kind)
         {
@@ -181,9 +189,11 @@ public sealed class ActiveTripTracker
                 LoadedCartons++;
                 break;
             case TruckingEventKind.CrateUnloaded:
+                _currentRunLoadedSlots.Clear();
                 DeliveredCartons++;
                 break;
             case TruckingEventKind.OrderCompleted:
+                _currentRunLoadedSlots.Clear();
                 CompletedRuns++;
                 if (ev.OrderCounter is int c)
                 {
@@ -192,6 +202,7 @@ public sealed class ActiveTripTracker
                 }
                 break;
             case TruckingEventKind.RouteCanceled:
+                _currentRunLoadedSlots.Clear();
                 CanceledRuns++;
                 break;
         }
