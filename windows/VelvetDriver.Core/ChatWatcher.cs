@@ -190,7 +190,7 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
         var nextId = 1;
         var contexts = new ConcurrentDictionary<string, (int ContextId, string? SessionId)>();
         var pendingEvals = new ConcurrentDictionary<int, string>();
-        var trackers = new ConcurrentDictionary<string, DomLineTracker>();
+        var tracker = new DomLineTracker();
 
         async Task SendCmdAsync(string method, object? @params = null, string? sessionId = null, string? contextKey = null)
         {
@@ -281,7 +281,6 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                 {
                     var key = $"{sessionId ?? "root"}:{didEl.GetInt32()}";
                     contexts.TryRemove(key, out _);
-                    trackers.TryRemove(key, out _);
                 }
                 else if (method == "Target.attachedToTarget" &&
                          root.TryGetProperty("params", out var tp) &&
@@ -301,17 +300,16 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
             {
                 var rawText = valEl.GetString() ?? "";
                 if (string.IsNullOrEmpty(rawText)) continue;
-                ProcessDomText(ctxKey, rawText, trackers);
+                    ProcessDomText(rawText, tracker);
             }
         }
 
         await pollTask;
     }
 
-    private void ProcessDomText(string ctxKey, string rawText, ConcurrentDictionary<string, DomLineTracker> trackers)
+    private void ProcessDomText(string rawText, DomLineTracker tracker)
     {
         var current = ExtractRelevantLines(rawText);
-        var tracker = trackers.GetOrAdd(ctxKey, _ => new DomLineTracker());
         var currKeys = current.Select(x => x.CompareKey).ToList();
         foreach (var i in tracker.FeedSnapshot(currKeys))
         {
@@ -341,13 +339,13 @@ public sealed class FiveMNuiWatcher : IAsyncDisposable
                 var body = tm.Groups[2].Value.Trim();
                 if (IsTruckingRelevant(body))
                 {
-                    result.Add(($"{tm.Groups[1].Value}|{body}", tm.Groups[1].Value, body));
+                    result.Add((body, tm.Groups[1].Value, body));
                 }
                 pendingTime = null;
             }
             else if (IsTruckingRelevant(l))
             {
-                result.Add(($"{pendingTime ?? ""}|{l}", pendingTime, l));
+                result.Add((l, pendingTime, l));
                 pendingTime = null;
             }
             else
