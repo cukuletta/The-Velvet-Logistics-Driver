@@ -26,12 +26,12 @@ function slugChannel(name) {
 
 export const ORDER_COMMANDS = [
   {
-    name: "sevkiyat-ac", type: 1, description: "(Sahip) İş ortağı için aktif sevkiyat siparişi başlat",
+    name: "sevkiyat-ac", type: 1, description: "Aktif sevkiyat siparişi başlat",
     options: [
-      { type: 3, name: "sirket", description: "İş ortağı seç", required: true, autocomplete: true },
+      { type: 3, name: "sirket", description: "İş ortağı seç (kendi kanalında boş bırakılabilir)", required: false, autocomplete: true },
       { type: 4, name: "miktar", description: "Temsili sipariş koli sayısı (isteğe bağlı)", required: false },
       { type: 6, name: "ortak_kullanici", description: "Bu kanalı görebilecek partner Discord kullanıcısı (isteğe bağlı)", required: false },
-      { type: 3, name: "isletme_sahibi", description: "İşletme sahibi adı (kayıtlıyı ezmek için, isteğe bağlı)", required: false },
+      { type: 3, name: "isletme_sahibi", description: "İşletme sahibi adı (isteğe bağlı)", required: false },
       {
         type: 3, name: "komisyon_turu", description: "Komisyon türü (isteğe bağlı)", required: false,
         choices: [{ name: "Yüzde ($500 üzerinden %)", value: "percent" }, { name: "Koli Başı Sabit ($)", value: "per_carton" }],
@@ -205,25 +205,44 @@ async function buildOrderOverwrites(db, rest, guildId, botAppId, categoryId, com
 
 async function cmdSevkiyatAc(it, user, ctx) {
   const { db, env, rest, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
-
+  const approver = await isApprover(db, env, user.id);
   const q = String(opt(it, "sirket") ?? "").trim();
-  const comp = /^\d+$/.test(q)
-    ? await db.prepare("SELECT * FROM companies WHERE id=? AND status!='archived'").bind(Number(q)).first()
-    : await db.prepare("SELECT * FROM companies WHERE status!='archived' AND lower(name)=lower(?)").bind(q).first();
-  if (!comp) return reply("İş ortağı bulunamadı.");
+  const chanComp = await db.prepare("SELECT * FROM companies WHERE discord_channel_id=? AND status!='archived'").bind(String(it.channel_id ?? "")).first();
+
+  let comp = null;
+  if (!approver) {
+    if (!chanComp) return reply("Bu komutu yalnızca kendi iş ortağı kanalının içinden kullanabilirsin.");
+    if (q) {
+      const picked = /^\d+$/.test(q)
+        ? await db.prepare("SELECT * FROM companies WHERE id=? AND status!='archived'").bind(Number(q)).first()
+        : await db.prepare("SELECT * FROM companies WHERE status!='archived' AND lower(name)=lower(?)").bind(q).first();
+      if (!picked || picked.id !== chanComp.id) return reply(`Bu kanaldan yalnızca **${chanComp.name}** adına sevkiyat açabilirsin.`);
+    }
+    comp = chanComp;
+  } else if (q) {
+    comp = /^\d+$/.test(q)
+      ? await db.prepare("SELECT * FROM companies WHERE id=? AND status!='archived'").bind(Number(q)).first()
+      : await db.prepare("SELECT * FROM companies WHERE status!='archived' AND lower(name)=lower(?)").bind(q).first();
+  } else {
+    comp = chanComp;
+  }
+  if (!comp) return reply("İş ortağı bulunamadı (sirket seç veya şirket kanalından yaz).");
 
   const existing = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(comp.id).first();
-  if (existing) return reply(`**${comp.name}** için zaten açık bir sevkiyat (#${existing.id}) bulunuyor. Önce onu /sevkiyat-tamamla ile kapat.`);
+  if (existing) return reply(`**${comp.name}** için zaten açık bir sevkiyat bulunuyor. Önce onu /sevkiyat-tamamla ile kapat.`);
 
   const miktar = opt(it, "miktar");
   if (miktar !== undefined && (!Number.isInteger(miktar) || miktar < 1 || miktar > 1_000_000))
     return reply("Miktar 1 ile 1.000.000 arasında tam sayı olmalı.");
 
-  const extraPartnerUser = opt(it, "ortak_kullanici") ? String(opt(it, "ortak_kullanici")) : null;
-  const ownerName = String(opt(it, "isletme_sahibi") ?? comp.owner_name ?? "").trim() || null;
-  const commType = opt(it, "komisyon_turu") ?? comp.commission_type ?? "percent";
-  const commVal = opt(it, "komisyon") ?? comp.commission_value ?? 0;
+  const extraPartnerUser = approver
+    ? (opt(it, "ortak_kullanici") ? String(opt(it, "ortak_kullanici")) : null)
+    : String(user.id);
+  const ownerName = approver
+    ? (String(opt(it, "isletme_sahibi") ?? comp.owner_name ?? "").trim() || null)
+    : (comp.owner_name ?? null);
+  const commType = approver ? (opt(it, "komisyon_turu") ?? comp.commission_type ?? "percent") : (comp.commission_type ?? "percent");
+  const commVal = approver ? (opt(it, "komisyon") ?? comp.commission_value ?? 0) : (comp.commission_value ?? 0);
   if (typeof commVal !== "number" || commVal < 0 || commVal > 1_000_000) return reply("Komisyon değeri geçersiz.");
 
   const startedAt = now().toISOString();
@@ -237,17 +256,16 @@ async function cmdSevkiyatAc(it, user, ctx) {
   const activeCat = await getSetting(db, "active_category_id");
   const guildId = it.guild_id ?? env.GUILD_ID;
   let channelNote = "";
+  let createdChannelId = null;
 
   if (activeCat && rest && guildId) {
     const chName = `${slugChannel(comp.name)}${miktar ? `-${miktar}` : ""}`;
     try {
       const overwrites = await buildOrderOverwrites(db, rest, guildId, env.DISCORD_APPLICATION_ID, activeCat, comp, extraPartnerUser);
       const created = await rest("POST", `/guilds/${guildId}/channels`, {
-        name: chName,
-        type: 0,
-        parent_id: activeCat,
-        permission_overwrites: overwrites,
+        name: chName, type: 0, parent_id: activeCat, permission_overwrites: overwrites,
       });
+      createdChannelId = created.id;
       const msg = await rest("POST", `/channels/${created.id}/messages`, activeOrderMessage(order));
       await db.prepare("UPDATE orders SET discord_channel_id=?, summary_message_id=? WHERE id=?")
         .bind(created.id, msg?.id ?? null, orderId).run();
@@ -259,13 +277,25 @@ async function cmdSevkiyatAc(it, user, ctx) {
     channelNote = " (Otomatik kanal için /kategori-ayarla ile Aktif Sevkiyatlar kategorisini seçebilirsin.)";
   }
 
+  if (!approver && rest) {
+    const notifyChan = (await getSetting(db, "approval_channel_id")) ?? (await getSetting(db, "shipment_log_channel_id"));
+    if (notifyChan) {
+      try {
+        await rest("POST", `/channels/${notifyChan}/messages`, {
+          content: `📢 **${comp.name}** kendi kanalından yeni aktif sevkiyat başlattı (<@${user.id}>)${createdChannelId ? ` → <#${createdChannelId}>` : ""}`,
+          allowed_mentions: { parse: [] },
+        });
+      } catch { }
+    }
+  }
+
   await audit(db, now(), user.id, "order_open", `order:${orderId}`, { company: comp.name, miktar, commType, commVal, extraPartnerUser });
-  return reply(`**${comp.name}** için aktif sevkiyat #${orderId} başlatıldı ✅${channelNote}`);
+  return reply(`**${comp.name}** için aktif sevkiyat başlatıldı ✅${channelNote}`);
 }
 
 async function cmdSevkiyatTamamla(it, user, ctx) {
   const { db, env, rest, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca yöneticiler kullanabilir.");
 
   const q = String(opt(it, "sevkiyat") ?? "").trim();
   const order = /^\d+$/.test(q)
@@ -305,7 +335,7 @@ async function cmdSevkiyatTamamla(it, user, ctx) {
 
 async function cmdSevkiyatIptal(it, user, ctx) {
   const { db, env, rest, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca yöneticiler kullanabilir.");
   const q = String(opt(it, "sevkiyat") ?? "").trim();
   const order = /^\d+$/.test(q)
     ? await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first()
@@ -364,7 +394,7 @@ export async function handleOrderCommand(it, user, ctx) {
 
 export async function handleOrderButton(it, user, ctx, action, id) {
   const { db, env, rest, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Ödeme durumunu yalnızca sunucu sahibi onaylayabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Ödeme durumunu yalnızca yöneticiler onaylayabilir.");
   if (action !== "paid") return reply("Bilinmeyen işlem.");
 
   const order = await db.prepare("SELECT * FROM orders WHERE id=?").bind(Number(id) || 0).first();
