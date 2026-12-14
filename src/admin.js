@@ -233,6 +233,11 @@ export async function handleAutocomplete(it, ctx) {
     return { type: 8, data: { choices: rows.map((r) => ({ name: `${r.position}. ${r.name}`.slice(0, 100), value: String(r.id) })) } };
   }
   if (focused.name === "sirket") {
+    if (cmdName === "sevkiyat-ac" && !(await isApprover(db, ctx.env, (it.member?.user ?? it.user)?.id))) {
+      const own = await db.prepare("SELECT id, name FROM companies WHERE discord_channel_id=? AND status!='archived'")
+        .bind(String(it.channel_id ?? "")).all();
+      return { type: 8, data: { choices: own.results.map((c) => ({ name: c.name.slice(0, 100), value: String(c.id) })) } };
+    }
     const cond = cmdName === "sirket-aktiflestir" ? "status='archived'" : "status!='archived'";
     const rows = (await db.prepare(`SELECT id, name FROM companies WHERE ${cond} AND (lower(name) LIKE ? OR code LIKE ?) ORDER BY name LIMIT 25`)
       .bind(`%${q}%`, `%${q}%`).all()).results;
@@ -507,7 +512,7 @@ async function cmdAraclar(it, user, ctx) {
 
 async function cmdAracEkle(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const name = String(opt(it, "ad") ?? "").trim().replace(/\s+/g, " ");
   const capacity = opt(it, "kapasite");
   const minDel = opt(it, "gerekli_teslimat") ?? 0;
@@ -531,7 +536,7 @@ async function cmdAracEkle(it, user, ctx) {
 
 async function cmdAracKaldir(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const q = String(opt(it, "arac") ?? "").trim();
   const v = await db.prepare("SELECT * FROM vehicles WHERE active=1 AND (vehicle_code=? OR lower(display_name)=lower(?))").bind(q, q).first();
   if (!v) return reply("Aktif araç bulunamadı.");
@@ -542,7 +547,7 @@ async function cmdAracKaldir(it, user, ctx) {
 
 async function cmdSirketEkle(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const name = String(opt(it, "ad") ?? "").trim().replace(/\s+/g, " ");
   const channelId = String(opt(it, "kanal") ?? "");
   const partnerUserId = opt(it, "ortak_kullanici") ? String(opt(it, "ortak_kullanici")) : null;
@@ -572,7 +577,7 @@ async function cmdSirketEkle(it, user, ctx) {
 
 async function cmdSirketDuzenle(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const comp = await findCompany(db, opt(it, "sirket"), false);
   if (!comp) return reply("İş ortağı bulunamadı.");
 
@@ -614,7 +619,7 @@ async function cmdSirketDuzenle(it, user, ctx) {
 
 async function cmdSirketArsivle(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const comp = await findCompany(db, opt(it, "sirket"), false);
   if (!comp) return reply("İş ortağı bulunamadı.");
   await db.prepare("UPDATE companies SET status='archived', completed_at=? WHERE id=?").bind(now().toISOString(), comp.id).run();
@@ -624,7 +629,7 @@ async function cmdSirketArsivle(it, user, ctx) {
 
 async function cmdSirketAktiflestir(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!isOwner(env, user.id)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const comp = await findCompany(db, opt(it, "sirket"), true);
   if (!comp) return reply("Arşivlenmiş iş ortağı bulunamadı.");
   await db.prepare("UPDATE companies SET status='active', completed_at=NULL WHERE id=?").bind(comp.id).run();
