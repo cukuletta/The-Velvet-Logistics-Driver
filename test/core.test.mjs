@@ -84,8 +84,8 @@ test("yönetici sınırı en fazla 3 ve araç ekleme sadece sahip", async () => 
   const fourth = await handleInteraction(cmd("yonetici-ekle", [{ name: "kullanici", value: "704" }], user(OWNER, "o")), c.ctx);
   assert.match(fourth.data.content, /En fazla 3/);
 
-  const noVeh = await handleInteraction(cmd("arac-ekle", [{ name: "ad", value: "Packer" }, { name: "kapasite", value: 25 }, { name: "gerekli_teslimat", value: 750 }], user("701", "m1")), c.ctx);
-  assert.match(noVeh.data.content, /yalnızca sunucu sahibi/i);
+  const noVeh = await handleInteraction(cmd("arac-ekle", [{ name: "ad", value: "Packer" }, { name: "kapasite", value: 25 }, { name: "gerekli_teslimat", value: 750 }], user("999", "normal")), c.ctx);
+  assert.match(noVeh.data.content, /yetkin yok/i);
 
   const addVeh = await handleInteraction(cmd("arac-ekle", [{ name: "ad", value: "Packer" }, { name: "kapasite", value: 25 }, { name: "gerekli_teslimat", value: 750 }], user(OWNER, "o")), c.ctx);
   assert.match(addVeh.data.content, /750\+ teslimat/);
@@ -318,4 +318,18 @@ test("log: kadro şoförü program indirmeden bildirim gönderebilir, yabancı r
   const shipMsg = c.calls.find((x) => x.path === "/channels/CH_SHIP/messages");
   assert.ok(shipMsg);
   assert.match(shipMsg.body.embeds[0].footer.text, /manuel_discord/);
+});
+
+test("iş ortağı kendi kanalından /sevkiyat-ac çalıştırabilir, başka kanaldan engellenir", async () => {
+  const c = makeCtx();
+  await setApprovalChannel(c);
+  await handleInteraction(cmd("kategori-ayarla", [{ name: "amac", value: "aktif_kategori" }, { name: "kategori", value: "CAT_ACT" }], user(OWNER, "o")), c.ctx);
+  await handleInteraction(cmd("sirket-ekle", [{ name: "ad", value: "Torque Garage" }, { name: "kanal", value: "CH_TG" }], user(OWNER, "o")), c.ctx);
+
+  const wrongChan = await handleInteraction(cmd("sevkiyat-ac", [{ name: "miktar", value: 500 }], user("555002", "partner"), "CH_GENEL"), c.ctx);
+  assert.match(wrongChan.data.content, /kendi iş ortağı kanalının/);
+
+  const ok = await handleInteraction(cmd("sevkiyat-ac", [{ name: "miktar", value: 500 }], user("555002", "partner"), "CH_TG"), c.ctx);
+  assert.match(ok.data.content, /başlatıldı/);
+  assert.ok(c.calls.some((x) => x.path === "/channels/CH1/messages" && x.body?.content?.includes("Torque Garage")));
 });
