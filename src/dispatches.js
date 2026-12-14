@@ -28,7 +28,7 @@ export const DISPATCH_COMMANDS = [
   { name: "son-teslimatlar", type: 1, description: "(Yönetim) Tüm şoförlerin en son onaylı teslimatını listele" },
   { name: "veri-durumu", type: 1, description: "(Yönetim) Sevkiyat doğrulama ve veri kapsama özeti" },
   { name: "teslimat-inceleme", type: 1, description: "(Yönetim) Onay/inceleme bekleyen sevkiyatları listele" },
-  { name: "manuel-sevkiyat", type: 1, description: "Program kullanmadan manuel teslimat bildirimi gönder",
+  { name: "log", type: 1, description: "Program kullanmadan manuel teslimat bildirimi gönder",
     options: [
       { type: 3, name: "arac", description: "Kullandığın araç", required: true, autocomplete: true },
       { type: 3, name: "hedef", description: "Anlaşmalı firma seç veya serbest piyasa işletme adını yaz", required: true, autocomplete: true },
@@ -855,7 +855,7 @@ export async function handleDispatchCommand(it, user, ctx) {
     case "son-teslimatlar": return cmdSonTeslimatlar(it, user, ctx);
     case "veri-durumu": return cmdVeriDurumu(it, user, ctx);
     case "teslimat-inceleme": return cmdTeslimatInceleme(it, user, ctx);
-    case "manuel-sevkiyat": return cmdManuelSevkiyat(it, user, ctx);
+    case "log": return cmdManuelSevkiyat(it, user, ctx);
     default: return null;
   }
 }
