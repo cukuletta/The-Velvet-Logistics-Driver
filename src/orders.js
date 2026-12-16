@@ -85,7 +85,6 @@ export function calcOrderFinancials(cartons, commType, commVal) {
 }
 
 export function activeOrderMessage(o) {
-  const { commLabel } = calcOrderFinancials(o.delivered_cartons, o.commission_type, o.commission_value);
   const targetText = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli (Temsili)` : `${o.delivered_cartons} koli (Açık sipariş)`;
   return {
     embeds: [{
@@ -93,8 +92,6 @@ export function activeOrderMessage(o) {
       color: 0x3498db,
       fields: [
         { name: "İşletme Ünvanı", value: o.company_name_snapshot, inline: true },
-        { name: "İşletme Sahibi", value: o.owner_name_snapshot || "Belirtilmedi", inline: true },
-        { name: "Sözleşme Komisyonu", value: commLabel, inline: true },
         { name: "Sipariş İlerlemesi", value: targetText, inline: true },
         { name: "Başlangıç Zamanı", value: fmtTrDateTime(o.started_at), inline: true },
       ],
