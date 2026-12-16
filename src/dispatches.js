@@ -163,20 +163,21 @@ async function authenticateDevice(db, request) {
 }
 
 export async function getDriverCurrentCounter(db, memberId, counterBaseline) {
-  const maxRow = await db.prepare(`
-    SELECT MAX(order_counter_end) AS max_end
+  const latestCounter = await db.prepare(`
+    SELECT id, order_counter_end
     FROM dispatches
     WHERE member_id=? AND order_counter_end IS NOT NULL
+    ORDER BY id DESC LIMIT 1
   `).bind(memberId).first();
   const base = counterBaseline ?? 0;
-  const maxEnd = maxRow?.max_end ?? 0;
-  if (maxEnd > 0) return Math.max(base, maxEnd);
-  const runsRow = await db.prepare(`
-    SELECT COALESCE(SUM(run_count), 0) AS total_runs
+  const anchor = Math.max(base, latestCounter?.order_counter_end ?? 0);
+  const afterId = latestCounter?.id ?? 0;
+  const manualRow = await db.prepare(`
+    SELECT COALESCE(SUM(run_count), 0) AS extra_runs
     FROM dispatches
-    WHERE member_id=? AND verification != 'rejected'
-  `).bind(memberId).first();
-  return base + (runsRow?.total_runs ?? 0);
+    WHERE member_id=? AND id > ? AND order_counter_end IS NULL AND verification != 'rejected'
+  `).bind(memberId, afterId).first();
+  return anchor + (manualRow?.extra_runs ?? 0);
 }
 
 export async function deviceConfig(db, request, now = new Date()) {
@@ -820,7 +821,7 @@ async function cmdManuelSevkiyat(it, user, ctx) {
   const koli = opt(it, "koli");
   if (!Number.isInteger(koli) || koli < 1 || koli > 100000) return reply("Koli sayısı 1 ile 100.000 arasında tam sayı olmalı.");
 
-  const runCount = koli <= vehicle.capacity_cartons ? 1 : 0;
+  const runCount = Math.max(1, Math.ceil(koli / vehicle.capacity_cartons));
   const curNow = now();
   const trToday = toTrDate(curNow);
   const startParsed = parseTrClockInput(opt(it, "baslangic_saati"), trToday);
