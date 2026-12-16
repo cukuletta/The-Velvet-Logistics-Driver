@@ -278,7 +278,7 @@ async function cmdSevkiyatAc(it, user, ctx) {
   }
 
   if (!approver && rest) {
-    const notifyChan = (await getSetting(db, "approval_channel_id")) ?? (await getSetting(db, "shipment_log_channel_id"));
+    const notifyChan = (await getSetting(db, "shipment_log_channel_id")) ?? (await getSetting(db, "approval_channel_id"));
     if (notifyChan) {
       try {
         await rest("POST", `/channels/${notifyChan}/messages`, {
