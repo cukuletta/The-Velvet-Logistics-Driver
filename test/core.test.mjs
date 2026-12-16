@@ -333,3 +333,23 @@ test("iş ortağı kendi kanalından /sevkiyat-ac çalıştırabilir, başka kan
   assert.match(ok.data.content, /başlatıldı/);
   assert.ok(c.calls.some((x) => x.path === "/channels/CH1/messages" && x.body?.content?.includes("Torque Garage")));
 });
+
+test("Chief Driver rütbesindeki şoför sevkiyat logunu onaylayabilir ama yönetim komutlarını kullanamaz", async () => {
+  const c = makeCtx();
+  await setApprovalChannel(c);
+  await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
+  await handleInteraction(cmd("sirket-ekle", [{ name: "ad", value: "Torque Garage" }, { name: "kanal", value: "CH_TG" }], user(OWNER, "o")), c.ctx);
+  const chief = user("808", "chiefdrv");
+  await handleInteraction(cmd("sofor-ekle", [{ name: "ad_soyad", value: "Can Chief" }, { name: "kullanici", value: "808" }, { name: "rutbe", value: "Chief Driver" }], user(OWNER, "o"), "CH1", { users: { "808": chief } }), c.ctx);
+
+  await handleInteraction(cmd("log", [
+    { name: "arac", value: "imperial_ev" }, { name: "hedef", value: "Torque Garage" },
+    { name: "koli", value: 5 }, { name: "baslangic_saati", value: "21:00" }, { name: "bitis_saati", value: "21:10" },
+  ], chief), c.ctx);
+
+  const deniedRapor = await handleInteraction(cmd("rapor", [{ name: "donem", value: "haftalik" }], chief), c.ctx);
+  assert.match(deniedRapor.data.content, /yöneticileri/i);
+
+  const approved = await handleInteraction(btn("disp:approve:1", chief), c.ctx);
+  assert.equal(approved.type, 7);
+});
