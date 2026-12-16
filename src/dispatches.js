@@ -33,8 +33,8 @@ export const DISPATCH_COMMANDS = [
       { type: 3, name: "arac", description: "Kullandığın araç", required: true, autocomplete: true },
       { type: 3, name: "hedef", description: "Anlaşmalı firma seç veya serbest piyasa işletme adını yaz", required: true, autocomplete: true },
       { type: 4, name: "koli", description: "Teslim edilen toplam koli adedi", required: true },
-      { type: 3, name: "baslangic_saati", description: "Örn: 23:45 veya 01.12.2026 23:45", required: true },
-      { type: 3, name: "bitis_saati", description: "Örn: 01:10 veya 02.12.2026 01:10", required: true },
+      { type: 3, name: "baslangic_saati", description: "Örn: 21:02 veya 21.02", required: true },
+      { type: 3, name: "bitis_saati", description: "Örn: 21:15 veya 21.15", required: true },
     ],
   },
 ];
@@ -745,13 +745,13 @@ async function cmdTeslimatInceleme(it, user, ctx) {
 
 function parseTrClockInput(raw, fallbackTrDate) {
   const s = String(raw ?? "").trim();
-  const full = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2})[:.](\d{2})$/.exec(s);
+  const full = /^(\d{1,2})\.(\d{1,2})\.(\d{4})\s+(\d{1,2})\s*[:.;-]\s*(\d{2})$/.exec(s);
   if (full) {
     const [, dd, mm, yyyy, hh, mi] = full.map(Number);
     if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || hh > 23 || mi > 59) return null;
     return { ms: Date.UTC(yyyy, mm - 1, dd, hh, mi, 0) - TR_OFFSET_MS, hasDate: true, y: yyyy, m: mm - 1, d: dd };
   }
-  const hm = /^(\d{1,2})[:.](\d{2})$/.exec(s);
+  const hm = /^(\d{1,2})\s*[:.;-]\s*(\d{2})$/.exec(s);
   if (hm) {
     const hh = Number(hm[1]);
     const mi = Number(hm[2]);
@@ -777,11 +777,11 @@ async function cmdManuelSevkiyat(it, user, ctx) {
   }
   if (!member) return reply("Kadroda kaydın bulunamadı. Önce yöneticiden /sofor-ekle ile seni eklemesini iste.");
 
-  const vq = String(opt(it, "arac") ?? "").trim();
+  const vq = String(opt(it, "arac") ?? "").replace(/\s*\(.*$/, "").trim();
   const vehicle = await db.prepare("SELECT * FROM vehicles WHERE active=1 AND (vehicle_code=? OR lower(display_name)=lower(?))").bind(vq, vq).first();
   if (!vehicle) return reply("Geçersiz veya pasif araç.");
 
-  const hedef = String(opt(it, "hedef") ?? "").trim().replace(/\s+/g, " ");
+  const hedef = String(opt(it, "hedef") ?? "").replace(/^🏢\s*/u, "").trim().replace(/\s+/g, " ");
   if (hedef.length < 1 || hedef.length > 80) return reply("Hedef firma/işletme adı geçersiz.");
   const comp = /^\d+$/.test(hedef)
     ? await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(hedef)).first()
