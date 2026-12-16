@@ -266,7 +266,22 @@ async function cmdSevkiyatAc(it, user, ctx) {
         name: chName, type: 0, parent_id: activeCat, permission_overwrites: overwrites,
       });
       createdChannelId = created.id;
-      const msg = await rest("POST", `/channels/${created.id}/messages`, activeOrderMessage(order));
+      const roleIds = [];
+      try {
+        const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
+        if (Array.isArray(guildRoles)) {
+          for (const r of guildRoles) {
+            const rn = String(r.name ?? "").trim().toLowerCase();
+            if (rn === "driver" || rn === "chief driver") roleIds.push(String(r.id));
+          }
+        }
+      } catch { }
+      const initialPayload = activeOrderMessage(order);
+      if (roleIds.length > 0) {
+        initialPayload.content = `${roleIds.map((id) => `<@&${id}>`).join(" ")} Yeni sipariş açıldı!`;
+        initialPayload.allowed_mentions = { roles: roleIds };
+      }
+      const msg = await rest("POST", `/channels/${created.id}/messages`, initialPayload);
       await db.prepare("UPDATE orders SET discord_channel_id=?, summary_message_id=? WHERE id=?")
         .bind(created.id, msg?.id ?? null, orderId).run();
       channelNote = ` Kanal açıldı: <#${created.id}>`;
