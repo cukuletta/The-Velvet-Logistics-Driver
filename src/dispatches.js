@@ -49,6 +49,33 @@ async function isApprover(db, env, id) {
   return !!(await db.prepare("SELECT 1 AS x FROM managers WHERE discord_id=?").bind(String(id)).first());
 }
 
+const REVIEWER_RANKS = new Set(["chief driver", "head driver", "warehouse manager", "vice president", "president", "founder"]);
+async function isShipmentReviewer(it, user, ctx) {
+  const { db, env, rest } = ctx;
+  if (await isApprover(db, env, user.id)) return true;
+  const member = await db.prepare(`
+    SELECT r.name AS rank_name
+    FROM members m
+    JOIN ranks r ON r.id = m.rank_id
+    WHERE m.discord_id = ? AND m.status != 'archived' AND r.archived = 0
+  `).bind(String(user.id)).first();
+  if (member?.rank_name && REVIEWER_RANKS.has(member.rank_name.trim().toLowerCase())) return true;
+  const memberRoles = Array.isArray(it.member?.roles) ? it.member.roles.map(String) : [];
+  const guildId = it.guild_id ?? env.GUILD_ID;
+  if (memberRoles.length > 0 && guildId && rest) {
+    try {
+      const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
+      if (Array.isArray(guildRoles)) {
+        const roleSet = new Set(memberRoles);
+        if (guildRoles.some((r) => roleSet.has(String(r.id)) && REVIEWER_RANKS.has(String(r.name ?? "").trim().toLowerCase()))) {
+          return true;
+        }
+      }
+    } catch { }
+  }
+  return false;
+}
+
 async function sha256Hex(text) {
   const d = await crypto.subtle.digest("SHA-256", enc.encode(text));
   return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -438,7 +465,7 @@ async function loadDispatchView(db, id) {
 
 export async function handleDispatchButton(it, user, ctx, action, id) {
   const { db, env, rest, now } = ctx;
-  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  if (!(await isShipmentReviewer(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
   const d = await loadDispatchView(db, id);
   if (!d) return reply("Sevkiyat kaydı bulunamadı.");
 
@@ -487,7 +514,7 @@ export async function handleDispatchButton(it, user, ctx, action, id) {
 
 export async function handleDispatchModal(it, user, ctx) {
   const { db, env, now } = ctx;
-  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  if (!(await isShipmentReviewer(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
   const [, id] = String(it.data?.custom_id ?? "").split(":");
   const d = await loadDispatchView(db, id);
   if (!d) return reply("Sevkiyat kaydı bulunamadı.");
@@ -728,7 +755,7 @@ async function cmdVeriDurumu(it, user, ctx) {
 
 async function cmdTeslimatInceleme(it, user, ctx) {
   const { db, env } = ctx;
-  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  if (!(await isShipmentReviewer(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
   const rows = (await db.prepare(`
     SELECT d.id, m.full_name, d.company_name_snapshot, d.delivered_cartons, d.started_at, d.completed_at
     FROM dispatches d JOIN members m ON m.id=d.member_id
