@@ -1,10 +1,11 @@
 // Kayıt/onay mantığı ve etkileşim yönlendirme.
 import { ADMIN_COMMANDS, handleAdminCommand, handleAutocomplete } from "./admin.js";
-import { ORDER_COMMANDS, handleOrderCommand, handleOrderButton } from "./orders.js";
+import { ORDER_COMMANDS, handleOrderCommand, handleOrderButton, refreshLiveBoard } from "./orders.js";
 import { DISPATCH_COMMANDS, handleDispatchCommand, handleDispatchButton, handleDispatchModal } from "./dispatches.js";
+import { handleBoardButton, handleBoardModal } from "./board.js";
 
 const enc = new TextEncoder();
-const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; // 0/O, 1/I karışmasın
+const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const CODE_TTL_MIN = 30;
 const PENDING_TTL_DAYS = 14;
 
@@ -13,12 +14,16 @@ export const COMMANDS = [
     options: [{ type: 3, name: "kod", description: "Programda görünen kod (örn. ABCD-2345)", required: true }] },
   { name: "kanal-ayarla", type: 1, description: "(Sahip) Bu kanalı bir amaç için ayarla",
     options: [{ type: 3, name: "amac", description: "Kanalın amacı", required: true,
-      choices: [{ name: "Kayıt onayları (#bot-kontrol)", value: "onay" }, { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" }] }] },
+      choices: [
+        { name: "Kayıt onayları (#sistem-kayıt)", value: "onay" },
+        { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" },
+        { name: "Teslimat Bildir & Canlı Pano (#teslimat-bildir)", value: "pano" },
+      ] }] },
   ...ADMIN_COMMANDS,
   ...ORDER_COMMANDS,
   ...DISPATCH_COMMANDS,
 ];
-const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id" };
+const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id", pano: "board_channel_id" };
 const regRoleKey = (regId) => `reg_role:${regId}`;
 
 // ---------------------------------------------------------------- küçük yardımcılar
@@ -138,7 +143,7 @@ async function claimRegistration(db, code, user, now) {
 
 export function approvalMessage(reg, decision = null, selectedRole = null) {
   const embed = {
-    title: decision ? `Şoför kaydı — ${decision.state === "approved" ? "Onaylandı" : "Reddedildi"}` : `Yeni şoför kaydı`,
+    title: decision ? `Şoför kaydı — ${decision.state === "approved" ? "Onaylandı" : "Reddedildi"}` : "Yeni şoför kaydı",
     color: decision ? (decision.state === "approved" ? 0x2ecc71 : 0xe74c3c) : 0xf1c40f,
     fields: [
       { name: "Ad Soyad", value: reg.full_name, inline: true },
@@ -162,7 +167,7 @@ export function approvalMessage(reg, decision = null, selectedRole = null) {
       components: [{
         type: 6,
         custom_id: `reg:role:${reg.id}`,
-        placeholder: "Onayda verilecek Discord rolünü seç...",
+        placeholder: "İsteğe bağlı: Onayda verilecek Discord rolünü seç...",
         min_values: 1,
         max_values: 1,
         ...(selectedRole?.id ? { default_values: [{ id: String(selectedRole.id), type: "role" }] } : {}),
@@ -229,11 +234,10 @@ export async function decideRegistration(db, env, regId, decision, approverId, n
   let assignedRole = null;
   if (decision === "approve") {
     assignedRole = opts.role ?? (await getSelectedRole(db, reg.id));
-    if (!assignedRole?.id) return { ok: false, error: "Önce yukarıdaki menüden kişiye verilecek Discord rolünü seç." };
     const existingMember = await db.prepare("SELECT status FROM members WHERE discord_id=? OR (discord_id IS NULL AND lower(discord_username)=?)")
       .bind(reg.discord_id, reg.discord_username).first();
     if (existingMember?.status === "archived") return { ok: false, error: "Bu üye arşivlenmiş; önce arşivden çıkarılmalı." };
-    if (opts.rest && opts.guildId) {
+    if (assignedRole?.id && opts.rest && opts.guildId) {
       try {
         await opts.rest("PUT", `/guilds/${opts.guildId}/members/${reg.discord_id}/roles/${assignedRole.id}`);
       } catch {
@@ -243,7 +247,7 @@ export async function decideRegistration(db, env, regId, decision, approverId, n
         };
       }
     }
-    const r = await findOrCreateMember(db, reg, now, assignedRole.name);
+    const r = await findOrCreateMember(db, reg, now, assignedRole?.name ?? null);
     if (r.error) return { ok: false, error: r.error };
     memberId = r.member_id;
   }
@@ -284,13 +288,20 @@ async function cmdKayit(it, user, ctx) {
 }
 
 async function cmdKanal(it, user, ctx) {
-  const { db, env, now } = ctx;
+  const { db, env, rest, now } = ctx;
   if (String(user.id) !== String(env.OWNER_DISCORD_ID)) return reply("Bu komutu yalnızca sunucu sahibi kullanabilir.");
   const purpose = opt(it, "amac");
   const key = SETTING_BY_PURPOSE[purpose];
   if (!key) return reply("Bilinmeyen amaç.");
-  await setSetting(db, now(), key, String(it.channel_id));
-  await audit(db, now(), user.id, "setting_channel", key, { channel_id: it.channel_id });
+  const curNow = now();
+  await setSetting(db, curNow, key, String(it.channel_id));
+  await audit(db, curNow, user.id, "setting_channel", key, { channel_id: it.channel_id });
+
+  if (purpose === "pano") {
+    await db.prepare("DELETE FROM settings WHERE key='board_message_id'").run();
+    await refreshLiveBoard(db, rest, curNow);
+    return reply("Bu kanal \"Canlı Sevkiyat Panosu (#teslimat-bildir)\" için ayarlandı ve pano mesajı oluşturuldu ✅");
+  }
   return reply(`Bu kanal "${purpose === "onay" ? "kayıt onayları" : "sevkiyat logları"}" için ayarlandı ✅`);
 }
 
@@ -333,10 +344,13 @@ export async function handleInteraction(it, ctx) {
     const [ns, action, id] = String(it.data?.custom_id ?? "").split(":");
     if (ns === "reg") return btnRegistration(it, user, ctx, action, id);
     if (ns === "disp") return handleDispatchButton(it, user, ctx, action, id);
-    if (ns === "order") return handleOrderButton(it, user, ctx, action, id);
+    if (ns === "order" || ns === "hesap") return handleOrderButton(it, user, ctx, action, id);
+    if (ns === "board") return handleBoardButton(it, user, ctx, action);
   }
   if (it.type === 5) {
-    if (String(it.data?.custom_id ?? "").startsWith("disp_edit:")) return handleDispatchModal(it, user, ctx);
+    const cid = String(it.data?.custom_id ?? "");
+    if (cid.startsWith("disp_edit:")) return handleDispatchModal(it, user, ctx);
+    if (cid === "board_submit") return handleBoardModal(it, user, ctx);
   }
   return reply("Desteklenmeyen etkileşim.");
 }
