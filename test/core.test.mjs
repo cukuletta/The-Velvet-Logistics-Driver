@@ -250,6 +250,10 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
   await handleInteraction(btn(`disp:approve:${d2j.id}`, user(OWNER, "o")), c.ctx);
 
   const hesapAll = await handleInteraction(cmd("hesap", [], user(OWNER, "o")), c.ctx);
+  assert.equal(hesapAll.data.components[0].components[0].custom_id, "hesap:pick");
+  const picked = await handleInteraction(sel("hesap:pick", ["1"], user(OWNER, "o")), c.ctx);
+  assert.equal(picked.type, 4);
+  assert.equal(picked.data.components[0].components[0].custom_id, "hesap:paid:1");
   assert.match(hesapAll.data.embeds[0].description, /Torque Garage.*30 koli.*\$3,000/);
 
   const hesapOne = await handleInteraction(cmd("hesap", [{ name: "sirket", value: "Torque Garage" }], user(OWNER, "o")), c.ctx);
@@ -259,6 +263,7 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
   assert.equal(paid.type, 7);
   assert.deepEqual(paid.data.components, []);
   assert.match(paid.data.embeds[0].fields.find((f) => f.name === "Ödeme Durumu").value, /ÖDEME ALINDI/);
+  assert.ok(c.calls.some((x) => x.path === "/channels/CH_TG/messages" && x.body?.embeds?.[0]?.title?.includes("Ödeme Alındı")));
 
   const hesapAfter = await handleInteraction(cmd("hesap", [], user(OWNER, "o")), c.ctx);
   assert.match(hesapAfter.data.embeds[0].description, /açık alacak yok/i);
