@@ -18,12 +18,13 @@ export const COMMANDS = [
         { name: "Kayıt onayları (#sistem-kayıt)", value: "onay" },
         { name: "Sevkiyat logları (#sevkiyat-logları)", value: "sevkiyat" },
         { name: "Teslimat Bildir & Canlı Pano (#teslimat-bildir)", value: "pano" },
+        { name: "Tahsilat Defteri (#tahsilat-defteri)", value: "tahsilat" },
       ] }] },
   ...ADMIN_COMMANDS,
   ...ORDER_COMMANDS,
   ...DISPATCH_COMMANDS,
 ];
-const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id", pano: "board_channel_id" };
+const SETTING_BY_PURPOSE = { onay: "approval_channel_id", sevkiyat: "shipment_log_channel_id", pano: "board_channel_id", tahsilat: "ledger_channel_id" };
 const regRoleKey = (regId) => `reg_role:${regId}`;
 
 // ---------------------------------------------------------------- küçük yardımcılar
@@ -303,6 +304,23 @@ async function cmdKanal(it, user, ctx) {
     return reply("Bu kanal \"Canlı Sevkiyat Panosu (#teslimat-bildir)\" için ayarlandı ve pano mesajı oluşturuldu ✅");
   }
   return reply(`Bu kanal "${purpose === "onay" ? "kayıt onayları" : "sevkiyat logları"}" için ayarlandı ✅`);
+
+  if (purpose === "tahsilat") {
+    try {
+      await rest("POST", `/channels/${it.channel_id}/messages`, {
+        embeds: [{
+          title: "📒 Velvet Logistics — Haftalık Tahsilat Defteri",
+          description: "Açık olan firma alacaklarını ve komisyon tutarlarını görmek için aşağıdaki butona basın.\n*(Ayrıca `/hesap` komutunu da kullanabilirsiniz.)*",
+          color: 0xf1c40f,
+        }],
+        components: [{
+          type: 1,
+          components: [{ type: 2, style: 1, label: "📒 Açık Hesapları Listele", custom_id: "hesap:list" }],
+        }],
+      });
+    } catch { }
+    return reply("Bu kanal \"Tahsilat Defteri (#tahsilat-defteri)\" için ayarlandı ve kontrol butonu eklendi ✅");
+  }
 }
 
 async function btnRegistration(it, user, ctx, action, id) {
