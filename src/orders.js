@@ -299,26 +299,84 @@ function buildLedgerEmbed(comp, rows, paidBy = null, paidAt = null) {
   };
 }
 
+async function buildLedgerSummaryPayload(db) {
+  const summaries = (await db.prepare(`
+    SELECT c.id, c.name, c.commission_type, c.commission_value,
+           COUNT(d.id) AS cnt, COALESCE(SUM(d.delivered_cartons), 0) AS cartons,
+           MAX(COALESCE(d.completed_at, d.started_at)) AS last_at
+    FROM companies c
+    JOIN dispatches d ON d.company_id = c.id
+    WHERE d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
+    GROUP BY c.id
+    HAVING cartons > 0
+    ORDER BY cartons DESC, c.name ASC
+  `).all()).results;
+
+  if (!summaries.length) {
+    return {
+      embeds: [{ title: "📒 Haftalık Tahsilat Defteri", description: "Tüm firmaların ödemesi alınmış, açık alacak yok ✅", color: 0x2ecc71 }],
+      components: [],
+      flags: 0,
+      allowed_mentions: { parse: [] },
+    };
+  }
+
+  let grandTotal = 0;
+  let grandCartons = 0;
+  const pickOptions = [];
+  const lines = summaries.map((s) => {
+    const { totalFee, commLabel } = calcOrderFinancials(s.cartons, s.commission_type, s.commission_value);
+    grandTotal += totalFee;
+    grandCartons += s.cartons;
+    if (pickOptions.length < 25) {
+      pickOptions.push({
+        label: `${s.name} — ${s.cartons} koli ($${totalFee.toLocaleString("en-US")})`.slice(0, 100),
+        description: `${s.cnt} tur • ${commLabel}`.slice(0, 100),
+        value: String(s.id),
+      });
+    }
+    return `• **${s.name}**: **${s.cartons} koli** (${s.cnt} tur) → **$${totalFee.toLocaleString("en-US")}** *(${commLabel})* • Son: ${fmtTrDateTime(s.last_at)}`;
+  });
+
+  return {
+    embeds: [{
+      title: "📒 Haftalık Tahsilat Defteri (Ödeme Bekleyenler)",
+      description: `${lines.join("\n").slice(0, 3500)}\n\n💰 **TOPLAM ALACAK: $${grandTotal.toLocaleString("en-US")} (${grandCartons} koli)**`,
+      color: 0xf1c40f,
+      footer: { text: "Ödeme almak için aşağıdan firmayı seçin." },
+    }],
+    components: [{
+      type: 1,
+      components: [{ type: 3, custom_id: "hesap:pick", placeholder: "Ödeme almak / detay görmek için firma seç...", options: pickOptions }],
+    }],
+    flags: 0,
+    allowed_mentions: { parse: [] },
+  };
+}
+
 async function cmdHesap(it, user, ctx) {
   const { db, env } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
   const q = String(opt(it, "sirket") ?? "").trim();
 
-  if (q) {
-    const comp = /^\d+$/.test(q)
-      ? await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(q)).first()
-      : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?)").bind(q).first();
-    if (!comp) return reply("Firma bulunamadı.");
-
-    const rows = (await db.prepare(`
-      SELECT d.*, m.full_name
-      FROM dispatches d JOIN members m ON m.id = d.member_id
-      WHERE d.company_id=? AND d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
-      ORDER BY COALESCE(d.completed_at, d.started_at) DESC
-    `).bind(comp.id).all()).results;
-    if (!rows.length) return replyEmbed({ title: `📒 ${comp.name}`, description: "Ödeme bekleyen açık borcu yok ✅", color: 0x2ecc71 });
-    return { type: 4, data: buildLedgerEmbed(comp, rows) };
+  if (!q) {
+    return { type: 4, data: await buildLedgerSummaryPayload(db) };
   }
+
+  const comp = /^\d+$/.test(q)
+    ? await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(q)).first()
+    : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?)").bind(q).first();
+  if (!comp) return reply("Firma bulunamadı.");
+
+  const rows = (await db.prepare(`
+    SELECT d.*, m.full_name
+    FROM dispatches d JOIN members m ON m.id = d.member_id
+    WHERE d.company_id=? AND d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+  `).bind(comp.id).all()).results;
+  if (!rows.length) return replyEmbed({ title: `📒 ${comp.name}`, description: "Ödeme bekleyen açık borcu yok ✅", color: 0x2ecc71 });
+  return { type: 4, data: buildLedgerEmbed(comp, rows) };
+}
 
   const summaries = (await db.prepare(`
     SELECT c.id, c.name, c.commission_type, c.commission_value,
@@ -375,8 +433,27 @@ export async function handleOrderCommand(it, user, ctx) {
 }
 
 export async function handleOrderButton(it, user, ctx, action, id) {
-  const { db, env, now } = ctx;
+  const { db, env, rest, now } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+
+  if (action === "list") {
+    return { type: 4, data: await buildLedgerSummaryPayload(db) };
+  }
+
+  if (action === "pick") {
+    const pickedId = Number(it.data?.values?.[0] ?? 0);
+    const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(pickedId).first();
+    if (!comp) return reply("Firma bulunamadı.");
+    const rows = (await db.prepare(`
+      SELECT d.*, m.full_name
+      FROM dispatches d JOIN members m ON m.id = d.member_id
+      WHERE d.company_id=? AND d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
+      ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+    `).bind(comp.id).all()).results;
+    if (!rows.length) return reply("Bu firmanın ödenmemiş borcu kalmamış.");
+    return { type: 4, data: buildLedgerEmbed(comp, rows) };
+  }
+
   if (action !== "paid") return reply("Bilinmeyen işlem.");
 
   const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(id) || 0).first();
@@ -386,6 +463,7 @@ export async function handleOrderButton(it, user, ctx, action, id) {
     SELECT d.*, m.full_name
     FROM dispatches d JOIN members m ON m.id = d.member_id
     WHERE d.company_id=? AND d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
+    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
   `).bind(comp.id).all()).results;
   if (!rows.length) return reply("Bu firmanın ödenmemiş borcu kalmamış.");
 
@@ -401,7 +479,39 @@ export async function handleOrderButton(it, user, ctx, action, id) {
   `).bind(String(user.id), at.toISOString(), comp.id).run();
 
   await audit(db, at, user.id, "company_payment_settled", `company:${comp.id}`, { company: comp.name, count: rows.length });
-  return { type: 7, data: buildLedgerEmbed(comp, rows, user.id, at.toISOString()) };
+  const settledData = buildLedgerEmbed(comp, rows, user.id, at.toISOString());
+
+  // 1) İş ortağı kanalına ödeme makbuzu gönder
+  if (comp.discord_channel_id && rest) {
+    const cartons = rows.reduce((s, r) => s + (r.delivered_cartons ?? 0), 0);
+    const { totalFee, commLabel } = calcOrderFinancials(cartons, comp.commission_type, comp.commission_value);
+    try {
+      await rest("POST", `/channels/${comp.discord_channel_id}/messages`, {
+        embeds: [{
+          title: `✅ Ödeme Alındı — ${comp.name}`,
+          color: 0x2ecc71,
+          fields: [
+            { name: "Dönem Toplamı", value: `${cartons} koli (${rows.length} tur)`, inline: true },
+            { name: "Sözleşme Komisyonu", value: commLabel, inline: true },
+            { name: "Tahsil Edilen Tutar", value: `**$${totalFee.toLocaleString("en-US")}**`, inline: true },
+            { name: "Onaylayan ve Tarih", value: `<@${user.id}> • ${fmtTrDateTime(at.toISOString())}`, inline: false },
+          ],
+          footer: { text: "The Velvet Logistics • Tahsilat Makbuzu" },
+        }],
+        allowed_mentions: { parse: [] },
+      });
+    } catch { }
+  }
+
+  // 2) Başka kanaldan basıldıysa #tahsilat-defteri kanalına da kopya bırak
+  const ledgerChan = await getSetting(db, "ledger_channel_id");
+  if (ledgerChan && String(it.channel_id ?? "") !== String(ledgerChan) && rest) {
+    try {
+      await rest("POST", `/channels/${ledgerChan}/messages`, { embeds: settledData.embeds, allowed_mentions: { parse: [] } });
+    } catch { }
+  }
+
+  return { type: 7, data: settledData };
 }
 
 export async function linkApprovedDispatchToOrder(db, rest, dispatch, now = new Date()) {
