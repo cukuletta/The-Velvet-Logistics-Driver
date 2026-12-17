@@ -50,7 +50,7 @@ export async function route(request, env, deps = {}) {
   }
 
   if (pathname === "/api/v1/device/config" && request.method === "GET") {
-    const r = await deviceConfig(db, request, now());
+    const r = await deviceConfig(db, request, now(), env);
     return json(r.body, r.status);
   }
 
