@@ -378,39 +378,6 @@ async function cmdHesap(it, user, ctx) {
   return { type: 4, data: buildLedgerEmbed(comp, rows) };
 }
 
-  const summaries = (await db.prepare(`
-    SELECT c.id, c.name, c.commission_type, c.commission_value,
-           COUNT(d.id) AS cnt, COALESCE(SUM(d.delivered_cartons), 0) AS cartons,
-           MAX(COALESCE(d.completed_at, d.started_at)) AS last_at
-    FROM companies c
-    JOIN dispatches d ON d.company_id = c.id
-    WHERE d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
-    GROUP BY c.id
-    HAVING cartons > 0
-    ORDER BY cartons DESC, c.name ASC
-  `).all()).results;
-
-  if (!summaries.length) {
-    return replyEmbed({ title: "📒 Haftalık Tahsilat Defteri", description: "Tüm firmaların ödemesi alınmış, açık alacak yok ✅", color: 0x2ecc71 });
-  }
-
-  let grandTotal = 0;
-  let grandCartons = 0;
-  const lines = summaries.map((s) => {
-    const { totalFee, commLabel } = calcOrderFinancials(s.cartons, s.commission_type, s.commission_value);
-    grandTotal += totalFee;
-    grandCartons += s.cartons;
-    return `• **${s.name}**: **${s.cartons} koli** (${s.cnt} tur) → **$${totalFee.toLocaleString("en-US")}** *(${commLabel})* • Son: ${fmtTrDateTime(s.last_at)}`;
-  });
-
-  return replyEmbed({
-    title: "📒 Haftalık Tahsilat Defteri (Ödeme Bekleyenler)",
-    description: `${lines.join("\n").slice(0, 3500)}\n\n💰 **TOPLAM ALACAK: $${grandTotal.toLocaleString("en-US")} (${grandCartons} koli)**`,
-    color: 0xf1c40f,
-    footer: { text: "Ödeme almak ve tek firmanın hesabını kapatmak için: /hesap sirket:<firma>" },
-  });
-}
-
 async function cmdPanoYenile(it, user, ctx) {
   const { db, env, rest, now } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
