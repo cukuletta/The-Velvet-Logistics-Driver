@@ -115,6 +115,9 @@ CREATE TABLE IF NOT EXISTS dispatches (
   partner_message_id TEXT,
   decided_by TEXT,
   decided_at TEXT,
+  payment_status TEXT NOT NULL DEFAULT 'unpaid',
+  paid_by TEXT,
+  paid_at TEXT,
   received_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_dispatches_member_time ON dispatches(member_id, completed_at);
