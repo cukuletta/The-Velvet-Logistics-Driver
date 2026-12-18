@@ -1,5 +1,5 @@
 // #teslimat-bildir kanalındaki [📦 Teslimat Bildir] ve [❓ Nasıl Çalışır?] buton akışı.
-import { createManualDispatch, getDriverCurrentCounter } from "./dispatches.js";
+import { createManualDispatch, findOrAutoRegisterDriver, getDriverCurrentCounter } from "./dispatches.js";
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
 const draftKey = (uid) => `board_draft:${uid}`;
@@ -8,19 +8,6 @@ const getSetting = async (db, key) => (await db.prepare("SELECT value FROM setti
 async function setSetting(db, now, key, value) {
   await db.prepare("INSERT INTO settings (key, value, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at")
     .bind(key, value, now.toISOString()).run();
-}
-
-async function findDriverMember(db, user, now) {
-  const uname = String(user.username ?? "").trim().replace(/^@/, "").toLowerCase();
-  let member = await db.prepare("SELECT * FROM members WHERE discord_id=? AND status!='archived'").bind(String(user.id)).first();
-  if (!member && uname) {
-    member = await db.prepare("SELECT * FROM members WHERE discord_id IS NULL AND lower(discord_username)=? AND status!='archived'").bind(uname).first();
-    if (member) {
-      await db.prepare("UPDATE members SET discord_id=?, status='active', activated_at=COALESCE(activated_at,?) WHERE id=?")
-        .bind(String(user.id), now.toISOString(), member.id).run();
-    }
-  }
-  return member;
 }
 
 async function buildPickerPayload(db, member, draft) {
@@ -93,8 +80,9 @@ export async function handleBoardButton(it, user, ctx, action) {
     );
   }
 
-  const member = await findDriverMember(db, user, curNow);
-  if (!member) return reply("Kadroda kaydın bulunamadı. Önce yöneticiden `/sofor-ekle` ile seni eklemesini iste.");
+  const found = await findOrAutoRegisterDriver(it, user, ctx);
+  if (found.error) return reply(found.error);
+  const member = found.member;
 
   if (action === "report") {
     const draft = { vehicle_code: null, target: null };
@@ -145,8 +133,9 @@ export async function handleBoardButton(it, user, ctx, action) {
 export async function handleBoardModal(it, user, ctx) {
   const { db, rest, now } = ctx;
   const curNow = now();
-  const member = await findDriverMember(db, user, curNow);
-  if (!member) return reply("Kadroda kaydın bulunamadı.");
+  const found = await findOrAutoRegisterDriver(it, user, ctx);
+  if (found.error) return reply(found.error);
+  const member = found.member;
 
   const rawDraft = await getSetting(db, draftKey(user.id));
   const draft = rawDraft ? (() => { try { return JSON.parse(rawDraft); } catch { return null; } })() : null;
