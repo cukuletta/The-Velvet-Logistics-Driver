@@ -32,9 +32,10 @@ export const ORDER_COMMANDS = [
     options: [{ type: 3, name: "sevkiyat", description: "İptal edilecek sevkiyat", required: true, autocomplete: true }],
   },
   { name: "sevkiyatlar", type: 1, description: "(Yönetim) Açık aktif sevkiyatları listele" },
+  { name: "hesap", type: 1, description: "(Yönetim) Haftalık tahsilat defteri — ödenmemiş alacakları listele" },
   {
-    name: "hesap", type: 1, description: "(Yönetim) Haftalık tahsilat defteri — firmalardan alınacak koli ve komisyon",
-    options: [{ type: 3, name: "sirket", description: "Tek bir firma seç (boş bırakılırsa tüm borçlular)", required: false, autocomplete: true }],
+    name: "hesap-kapat", type: 1, description: "(Yönetim) Bir firmanın açık hesabını kapat ve ödeme alındı bildirimi gönder",
+    options: [{ type: 3, name: "sirket", description: "Hesabı kapatılacak firma", required: true, autocomplete: true }],
   },
   { name: "pano-yenile", type: 1, description: "(Yönetim) #teslimat-bildir kanalındaki Canlı Sevkiyat Panosunu yenile" },
 ];
@@ -357,25 +358,74 @@ async function buildLedgerSummaryPayload(db) {
 async function cmdHesap(it, user, ctx) {
   const { db, env } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
-  const q = String(opt(it, "sirket") ?? "").trim();
+  return { type: 4, data: await buildLedgerSummaryPayload(db) };
+}
 
-  if (!q) {
-    return { type: 4, data: await buildLedgerSummaryPayload(db) };
-  }
-
-  const comp = /^\d+$/.test(q)
-    ? await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(q)).first()
-    : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?)").bind(q).first();
-  if (!comp) return reply("Firma bulunamadı.");
-
+async function settleCompanyAccount(db, rest, comp, userId, channelId, at) {
   const rows = (await db.prepare(`
     SELECT d.*, m.full_name
     FROM dispatches d JOIN members m ON m.id = d.member_id
     WHERE d.company_id=? AND d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
     ORDER BY COALESCE(d.completed_at, d.started_at) DESC
   `).bind(comp.id).all()).results;
-  if (!rows.length) return replyEmbed({ title: `📒 ${comp.name}`, description: "Ödeme bekleyen açık borcu yok ✅", color: 0x2ecc71 });
-  return { type: 4, data: buildLedgerEmbed(comp, rows) };
+  if (!rows.length) return { ok: false, message: "Bu firmanın ödenmemiş borcu kalmamış." };
+
+  await db.prepare(`
+    UPDATE dispatches SET payment_status='paid', paid_by=?, paid_at=?
+    WHERE company_id=? AND dispatch_type='partner' AND status='completed' AND verification='approved' AND payment_status='unpaid'
+  `).bind(String(userId), at.toISOString(), comp.id).run();
+
+  await db.prepare(`
+    UPDATE orders SET payment_status='paid', paid_by=?, paid_at=?
+    WHERE company_id=? AND status='completed' AND payment_status='pending'
+  `).bind(String(userId), at.toISOString(), comp.id).run();
+
+  await audit(db, at, userId, "company_payment_settled", `company:${comp.id}`, { company: comp.name, count: rows.length });
+  const settledData = buildLedgerEmbed(comp, rows, userId, at.toISOString());
+
+  if (comp.discord_channel_id && rest) {
+    const cartons = rows.reduce((s, r) => s + (r.delivered_cartons ?? 0), 0);
+    const { totalFee, commLabel } = calcOrderFinancials(cartons, comp.commission_type, comp.commission_value);
+    try {
+      await rest("POST", `/channels/${comp.discord_channel_id}/messages`, {
+        embeds: [{
+          title: `✅ Ödeme Alındı — ${comp.name}`,
+          color: 0x2ecc71,
+          fields: [
+            { name: "Dönem Toplamı", value: `${cartons} koli (${rows.length} tur)`, inline: true },
+            { name: "Sözleşme Komisyonu", value: commLabel, inline: true },
+            { name: "Tahsil Edilen Tutar", value: `**$${totalFee.toLocaleString("en-US")}**`, inline: true },
+            { name: "Onaylayan ve Tarih", value: `<@${userId}> • ${fmtTrDateTime(at.toISOString())}`, inline: false },
+          ],
+          footer: { text: "The Velvet Logistics • Tahsilat Makbuzu" },
+        }],
+        allowed_mentions: { parse: [] },
+      });
+    } catch { }
+  }
+
+  const ledgerChan = await getSetting(db, "ledger_channel_id");
+  if (ledgerChan && String(channelId ?? "") !== String(ledgerChan) && rest) {
+    try {
+      await rest("POST", `/channels/${ledgerChan}/messages`, { embeds: settledData.embeds, allowed_mentions: { parse: [] } });
+    } catch { }
+  }
+
+  return { ok: true, data: settledData };
+}
+
+async function cmdHesapKapat(it, user, ctx) {
+  const { db, env, rest, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const q = String(opt(it, "sirket") ?? "").trim();
+  const comp = /^\d+$/.test(q)
+    ? await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(q)).first()
+    : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?)").bind(q).first();
+  if (!comp) return reply("Firma bulunamadı.");
+
+  const res = await settleCompanyAccount(db, rest, comp, user.id, it.channel_id, now());
+  if (!res.ok) return reply(res.message);
+  return { type: 4, data: res.data };
 }
 
 async function cmdPanoYenile(it, user, ctx) {
@@ -394,6 +444,7 @@ export async function handleOrderCommand(it, user, ctx) {
     case "sevkiyat-iptal": return cmdSevkiyatIptal(it, user, ctx);
     case "sevkiyatlar": return cmdSevkiyatlar(it, user, ctx);
     case "hesap": return cmdHesap(it, user, ctx);
+    case "hesap-kapat": return cmdHesapKapat(it, user, ctx);
     case "pano-yenile": return cmdPanoYenile(it, user, ctx);
     default: return null;
   }
@@ -425,60 +476,9 @@ export async function handleOrderButton(it, user, ctx, action, id) {
 
   const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(id) || 0).first();
   if (!comp) return reply("Firma bulunamadı.");
-
-  const rows = (await db.prepare(`
-    SELECT d.*, m.full_name
-    FROM dispatches d JOIN members m ON m.id = d.member_id
-    WHERE d.company_id=? AND d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
-    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
-  `).bind(comp.id).all()).results;
-  if (!rows.length) return reply("Bu firmanın ödenmemiş borcu kalmamış.");
-
-  const at = now();
-  await db.prepare(`
-    UPDATE dispatches SET payment_status='paid', paid_by=?, paid_at=?
-    WHERE company_id=? AND dispatch_type='partner' AND status='completed' AND verification='approved' AND payment_status='unpaid'
-  `).bind(String(user.id), at.toISOString(), comp.id).run();
-
-  await db.prepare(`
-    UPDATE orders SET payment_status='paid', paid_by=?, paid_at=?
-    WHERE company_id=? AND status='completed' AND payment_status='pending'
-  `).bind(String(user.id), at.toISOString(), comp.id).run();
-
-  await audit(db, at, user.id, "company_payment_settled", `company:${comp.id}`, { company: comp.name, count: rows.length });
-  const settledData = buildLedgerEmbed(comp, rows, user.id, at.toISOString());
-
-  // 1) İş ortağı kanalına ödeme makbuzu gönder
-  if (comp.discord_channel_id && rest) {
-    const cartons = rows.reduce((s, r) => s + (r.delivered_cartons ?? 0), 0);
-    const { totalFee, commLabel } = calcOrderFinancials(cartons, comp.commission_type, comp.commission_value);
-    try {
-      await rest("POST", `/channels/${comp.discord_channel_id}/messages`, {
-        embeds: [{
-          title: `✅ Ödeme Alındı — ${comp.name}`,
-          color: 0x2ecc71,
-          fields: [
-            { name: "Dönem Toplamı", value: `${cartons} koli (${rows.length} tur)`, inline: true },
-            { name: "Sözleşme Komisyonu", value: commLabel, inline: true },
-            { name: "Tahsil Edilen Tutar", value: `**$${totalFee.toLocaleString("en-US")}**`, inline: true },
-            { name: "Onaylayan ve Tarih", value: `<@${user.id}> • ${fmtTrDateTime(at.toISOString())}`, inline: false },
-          ],
-          footer: { text: "The Velvet Logistics • Tahsilat Makbuzu" },
-        }],
-        allowed_mentions: { parse: [] },
-      });
-    } catch { }
-  }
-
-  // 2) Başka kanaldan basıldıysa #tahsilat-defteri kanalına da kopya bırak
-  const ledgerChan = await getSetting(db, "ledger_channel_id");
-  if (ledgerChan && String(it.channel_id ?? "") !== String(ledgerChan) && rest) {
-    try {
-      await rest("POST", `/channels/${ledgerChan}/messages`, { embeds: settledData.embeds, allowed_mentions: { parse: [] } });
-    } catch { }
-  }
-
-  return { type: 7, data: settledData };
+  const res = await settleCompanyAccount(db, rest, comp, user.id, it.channel_id, now());
+  if (!res.ok) return reply(res.message);
+  return { type: 7, data: res.data };
 }
 
 export async function linkApprovedDispatchToOrder(db, rest, dispatch, now = new Date()) {
