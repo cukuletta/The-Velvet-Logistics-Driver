@@ -303,8 +303,6 @@ async function cmdKanal(it, user, ctx) {
     await refreshLiveBoard(db, rest, curNow);
     return reply("Bu kanal \"Canlı Sevkiyat Panosu (#teslimat-bildir)\" için ayarlandı ve pano mesajı oluşturuldu ✅");
   }
-  return reply(`Bu kanal "${purpose === "onay" ? "kayıt onayları" : "sevkiyat logları"}" için ayarlandı ✅`);
-
   if (purpose === "tahsilat") {
     try {
       await rest("POST", `/channels/${it.channel_id}/messages`, {
@@ -321,6 +319,7 @@ async function cmdKanal(it, user, ctx) {
     } catch { }
     return reply("Bu kanal \"Tahsilat Defteri (#tahsilat-defteri)\" için ayarlandı ve kontrol butonu eklendi ✅");
   }
+  return reply(`Bu kanal "${purpose === "onay" ? "kayıt onayları" : "sevkiyat logları"}" için ayarlandı ✅`);
 }
 
 async function btnRegistration(it, user, ctx, action, id) {
