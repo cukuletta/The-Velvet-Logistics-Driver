@@ -1,5 +1,5 @@
-// Sevkiyat alma API'si, serbest piyasa desteği, #sevkiyat-logları onay/düzenleme ve raporlama.
-import { linkApprovedDispatchToOrder } from "./orders.js";
+// Sevkiyat alma API'si, tam otomatik işleme, geri alma/düzenleme, otomatik şoför kaydı ve raporlama.
+import { linkApprovedDispatchToOrder, adjustOrderCartons } from "./orders.js";
 
 const enc = new TextEncoder();
 const TR_OFFSET_MS = 3 * 3600 * 1000;
@@ -27,7 +27,7 @@ export const DISPATCH_COMMANDS = [
   },
   { name: "son-teslimatlar", type: 1, description: "(Yönetim) Tüm şoförlerin en son onaylı teslimatını listele" },
   { name: "veri-durumu", type: 1, description: "(Yönetim) Sevkiyat doğrulama ve veri kapsama özeti" },
-  { name: "teslimat-inceleme", type: 1, description: "(Yönetim) Onay/inceleme bekleyen sevkiyatları listele" },
+  { name: "teslimat-inceleme", type: 1, description: "(Yönetim) İnceleme bekleyen sevkiyatları listele" },
   {
     name: "log", type: 1, description: "Program kullanmadan manuel teslimat bildirimi gönder",
     options: [
@@ -51,6 +51,7 @@ async function isApprover(db, env, id) {
 }
 
 const REVIEWER_RANKS = new Set(["chief driver", "head driver", "warehouse manager", "vice president", "president", "founder"]);
+const AUTO_DRIVER_RANKS = new Set(["founder", "president", "vice president", "warehouse manager", "head driver", "chief driver", "driver"]);
 
 async function isShipmentReviewer(it, user, ctx) {
   const { db, env, rest } = ctx;
@@ -76,6 +77,62 @@ async function isShipmentReviewer(it, user, ctx) {
     } catch { }
   }
   return false;
+}
+
+export async function findOrAutoRegisterDriver(it, user, ctx) {
+  const { db, env, rest, now } = ctx;
+  const curNow = now();
+  const uid = String(user.id);
+  const uname = String(user.username ?? "").trim().replace(/^@/, "").toLowerCase();
+
+  let member = await db.prepare("SELECT * FROM members WHERE discord_id=?").bind(uid).first();
+  if (member) {
+    if (member.status === "archived") return { error: "Kadro kaydın arşivlenmiş. Yönetici ile iletişime geç." };
+    return { member };
+  }
+
+  if (uname) {
+    member = await db.prepare("SELECT * FROM members WHERE discord_id IS NULL AND lower(discord_username)=?").bind(uname).first();
+    if (member) {
+      if (member.status === "archived") return { error: "Kadro kaydın arşivlenmiş. Yönetici ile iletişime geç." };
+      await db.prepare("UPDATE members SET discord_id=?, status='active', activated_at=COALESCE(activated_at,?) WHERE id=?")
+        .bind(uid, curNow.toISOString(), member.id).run();
+      return { member: { ...member, discord_id: uid, status: "active" } };
+    }
+  }
+
+  const memberRoles = Array.isArray(it.member?.roles) ? it.member.roles.map(String) : [];
+  const guildId = it.guild_id ?? env.GUILD_ID;
+  let matchedRank = null;
+  if (memberRoles.length > 0 && guildId && rest) {
+    try {
+      const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
+      if (Array.isArray(guildRoles)) {
+        const roleSet = new Set(memberRoles);
+        const matchingNames = guildRoles
+          .filter((r) => roleSet.has(String(r.id)) && AUTO_DRIVER_RANKS.has(String(r.name ?? "").trim().toLowerCase()))
+          .map((r) => String(r.name).trim().toLowerCase());
+        if (matchingNames.length > 0) {
+          const allRanks = (await db.prepare("SELECT id, name, position FROM ranks WHERE archived=0 ORDER BY position ASC").all()).results;
+          matchedRank = allRanks.find((rk) => matchingNames.includes(rk.name.trim().toLowerCase()))
+            ?? allRanks.find((rk) => rk.name === "Driver")
+            ?? null;
+        }
+      }
+    } catch { }
+  }
+
+  if (!matchedRank) {
+    return { error: "Kadroda kaydın ve şoför rolün (Driver) bulunmuyor. Yöneticiye danış." };
+  }
+
+  const fullName = String(it.member?.nick ?? user.global_name ?? user.username ?? "Şoför").trim().replace(/\s+/g, " ").slice(0, 60);
+  const iso = curNow.toISOString();
+  const ins = await db.prepare("INSERT INTO members (full_name, discord_username, discord_id, rank_id, status, counter_baseline, created_at, activated_at) VALUES (?,?,?,?, 'active', 0,?,?)")
+    .bind(fullName, uname || null, uid, matchedRank.id, iso, iso).run();
+  await audit(db, curNow, uid, "auto_member_register", `member:${ins.meta.last_row_id}`, { full_name: fullName, rank: matchedRank.name });
+  const created = await db.prepare("SELECT * FROM members WHERE id=?").bind(ins.meta.last_row_id).first();
+  return { member: created };
 }
 
 async function sha256Hex(text) {
@@ -255,8 +312,12 @@ export async function deviceStats(db, request, now = new Date()) {
 // ---------------------------------------------------------------- Sevkiyat gönderme & #sevkiyat-logları kutusu
 export function shipmentMessage(d, extras = {}) {
   const warnings = Array.isArray(d.warnings) ? d.warnings : (() => { try { return JSON.parse(d.warnings || "[]"); } catch { return []; } })();
-  const stateLabel = d.verification === "approved" ? "Onaylandı ✅" : d.verification === "rejected" ? "Reddedildi ❌" : "İnceleme bekliyor";
-  const color = d.verification === "approved" ? 0x2ecc71 : d.verification === "rejected" ? 0xe74c3c : warnings.length ? 0xe67e22 : 0xf1c40f;
+  const stateLabel = d.verification === "approved"
+    ? (d.decided_by === "auto" ? "Otomatik İşlendi ✅" : "Onaylandı ✅")
+    : d.verification === "rejected"
+      ? "Geri Alındı / Reddedildi ❌"
+      : "İnceleme bekliyor";
+  const color = d.verification === "approved" ? (warnings.length ? 0xe67e22 : 0x2ecc71) : d.verification === "rejected" ? 0xe74c3c : 0xf1c40f;
   const companyText = d.dispatch_type === "free_market"
     ? `🌐 Serbest Piyasa: ${d.company_name_snapshot}`
     : `🏢 ${d.company_name_snapshot}${extras.channelId ? ` (<#${extras.channelId}>)` : ""}`;
@@ -277,19 +338,30 @@ export function shipmentMessage(d, extras = {}) {
   ];
   if (warnings.length) fields.push({ name: "⚠️ Uyarılar / Notlar", value: warnings.map((w) => `• ${w}`).join("\n").slice(0, 1000) });
   if (d.decided_by) {
-    fields.push({ name: "Karar", value: `<@${d.decided_by}> • <t:${Math.floor(Date.parse(d.decided_at) / 1000)}:f>` });
+    const who = d.decided_by === "auto" ? "Otomatik" : `<@${d.decided_by}>`;
+    fields.push({ name: "İşlem", value: `${who} • <t:${Math.floor(Date.parse(d.decided_at) / 1000)}:f>` });
   }
   if (extras.editNote) fields.push({ name: "Son Düzenleme", value: extras.editNote });
 
-  const canAct = d.verification === "needs_review" || d.verification === "unknown";
-  const components = canAct ? [{
-    type: 1,
-    components: [
-      { type: 2, style: 3, label: "Onayla", custom_id: `disp:approve:${d.id}` },
-      { type: 2, style: 4, label: "Reddet", custom_id: `disp:reject:${d.id}` },
-      { type: 2, style: 1, label: "Düzenle", custom_id: `disp:edit:${d.id}` },
-    ],
-  }] : [];
+  const components = [];
+  if (d.verification === "needs_review" || d.verification === "unknown") {
+    components.push({
+      type: 1,
+      components: [
+        { type: 2, style: 3, label: "Onayla", custom_id: `disp:approve:${d.id}` },
+        { type: 2, style: 4, label: "Reddet", custom_id: `disp:reject:${d.id}` },
+        { type: 2, style: 1, label: "Düzenle", custom_id: `disp:edit:${d.id}` },
+      ],
+    });
+  } else if (d.verification === "approved" && d.payment_status !== "paid") {
+    components.push({
+      type: 1,
+      components: [
+        { type: 2, style: 1, label: "✏️ Düzenle", custom_id: `disp:edit:${d.id}` },
+        { type: 2, style: 4, label: "❌ Geri Al / Reddet", custom_id: `disp:reject:${d.id}` },
+      ],
+    });
+  }
 
   return {
     embeds: [{
@@ -408,17 +480,19 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
   }
   if (dispatchType === "partner" && company) {
     const activeOrd = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(company.id).first();
-    if (!activeOrd) warnings.push(`${companyNameSnapshot} için Discord'da açılmış aktif sevkiyat yok (onaylanırsa /hesap defterine yine işlenir).`);
+    if (!activeOrd) warnings.push(`${companyNameSnapshot} için Discord'da açılmış aktif sevkiyat yok (yine de /hesap defterine işlendi).`);
   }
 
-  const verification = "needs_review";
+  const verification = "approved";
+  const isoNow = now.toISOString();
   const ins = await db.prepare(`
     INSERT INTO dispatches (
       dispatch_id, source_message_hash, member_id, device_id, vehicle_code, company_id,
       company_name_snapshot, dispatch_type, started_at, completed_at, loaded_cartons, delivered_cartons,
       run_count, canceled_count, order_counter_start, order_counter_end, status, verification,
-      source_kind, source_file_hash, source_line_number, minimal_source_excerpt, parser_version, warnings, received_at
-    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      source_kind, source_file_hash, source_line_number, minimal_source_excerpt, parser_version, warnings,
+      decided_by, decided_at, received_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).bind(
     dispatchId, sourceHash, auth.member_id, auth.device_id, vehicle.vehicle_code, company?.id ?? null,
     companyNameSnapshot, dispatchType, new Date(startedMs).toISOString(), new Date(completedMs).toISOString(),
@@ -428,31 +502,47 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
     Number.isInteger(p?.source_line_number) ? p.source_line_number : null,
     p?.minimal_source_excerpt ? String(p.minimal_source_excerpt).slice(0, 300) : null,
     p?.parser_version ? String(p.parser_version).slice(0, 40) : null,
-    JSON.stringify(warnings), now.toISOString()
+    JSON.stringify(warnings), "auto", isoNow, isoNow
   ).run();
   const id = ins.meta.last_row_id;
 
+  const view = {
+    id,
+    member_id: auth.member_id,
+    company_id: company?.id ?? null,
+    discord_id: auth.discord_id,
+    full_name: auth.full_name,
+    dispatch_type: dispatchType,
+    company_name_snapshot: companyNameSnapshot,
+    vehicle_name: vehicle.display_name,
+    capacity_cartons: vehicle.capacity_cartons,
+    delivered_cartons: delivered.value,
+    run_count: runs.value,
+    canceled_count: canceled.value,
+    started_at: new Date(startedMs).toISOString(),
+    completed_at: new Date(completedMs).toISOString(),
+    order_counter_start: cStart.value,
+    order_counter_end: cEnd.value,
+    verification,
+    decided_by: "auto",
+    decided_at: isoNow,
+    payment_status: "unpaid",
+    source_kind: String(p?.source_kind ?? "velvet_driver"),
+    warnings,
+  };
+
+  if (status === "completed") {
+    if (dispatchType === "partner" && company?.discord_channel_id && rest) {
+      try {
+        const sent = await rest("POST", `/channels/${company.discord_channel_id}/messages`, partnerChannelMessage(view));
+        await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, id).run();
+      } catch { }
+    }
+    await linkApprovedDispatchToOrder(db, rest, view, now);
+  }
+
   const logChannel = await getSetting(db, "shipment_log_channel_id");
   if (logChannel && rest) {
-    const view = {
-      id,
-      discord_id: auth.discord_id,
-      full_name: auth.full_name,
-      dispatch_type: dispatchType,
-      company_name_snapshot: companyNameSnapshot,
-      vehicle_name: vehicle.display_name,
-      capacity_cartons: vehicle.capacity_cartons,
-      delivered_cartons: delivered.value,
-      run_count: runs.value,
-      canceled_count: canceled.value,
-      started_at: new Date(startedMs).toISOString(),
-      completed_at: new Date(completedMs).toISOString(),
-      order_counter_start: cStart.value,
-      order_counter_end: cEnd.value,
-      verification,
-      source_kind: String(p?.source_kind ?? "velvet_driver"),
-      warnings,
-    };
     try {
       const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: company?.discord_channel_id }));
       await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
@@ -462,7 +552,7 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
   return { status: 201, body: { id, duplicate: false, verification, warnings } };
 }
 
-// ---------------------------------------------------------------- Discord Onay / Red / Düzenleme
+// ---------------------------------------------------------------- Discord Düzenleme / Geri Alma
 async function loadDispatchView(db, id) {
   return db.prepare(`
     SELECT d.*, m.full_name, m.discord_id, v.display_name AS vehicle_name, v.capacity_cartons,
@@ -480,9 +570,10 @@ export async function handleDispatchButton(it, user, ctx, action, id) {
   if (!(await isShipmentReviewer(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
   const d = await loadDispatchView(db, id);
   if (!d) return reply("Sevkiyat kaydı bulunamadı.");
+  if (d.payment_status === "paid") return reply("Bu sevkiyatın ödemesi alınmış ve hesabı kapatılmış, değiştirilemez.");
 
   if (action === "edit") {
-    if (!["needs_review", "unknown"].includes(d.verification)) return reply("Yalnızca inceleme bekleyen sevkiyatlar buradan düzenlenebilir.");
+    if (!["needs_review", "unknown", "approved"].includes(d.verification)) return reply("Reddedilmiş sevkiyat düzenlenemez.");
     return {
       type: 9,
       data: {
@@ -491,23 +582,25 @@ export async function handleDispatchButton(it, user, ctx, action, id) {
         components: [
           { type: 1, components: [{ type: 4, custom_id: "delivered_cartons", label: "Teslim Edilen Koli Sayısı", style: 1, required: false, value: d.delivered_cartons != null ? String(d.delivered_cartons) : "" }] },
           { type: 1, components: [{ type: 4, custom_id: "company_name", label: "Firma / Hedef İşletme Adı", style: 1, required: false, value: d.company_name_snapshot }] },
-          { type: 1, components: [{ type: 4, custom_id: "reason", label: "Düzenleme Sebebi", style: 1, required: true, placeholder: "Örn: Şoför eksik koli bildirmiş" }] },
+          { type: 1, components: [{ type: 4, custom_id: "reason", label: "Düzenleme Sebebi", style: 1, required: true, placeholder: "Örn: Şoför yanlış koli girmiş" }] },
         ],
       },
     };
   }
 
   if (!["approve", "reject"].includes(action)) return reply("Bilinmeyen işlem.");
-  if (!["needs_review", "unknown"].includes(d.verification)) return reply("Bu sevkiyat zaten karara bağlanmış.");
+  if (action === "approve" && d.verification === "approved") return reply("Bu sevkiyat zaten işlenmiş.");
+  if (d.verification === "rejected") return reply("Bu sevkiyat zaten geri alınmış / reddedilmiş.");
 
   const state = action === "approve" ? "approved" : "rejected";
+  const wasApproved = d.verification === "approved";
   const at = now();
-  const upd = await db.prepare("UPDATE dispatches SET verification=?, decided_by=?, decided_at=? WHERE id=? AND verification IN ('needs_review','unknown')")
+  const upd = await db.prepare("UPDATE dispatches SET verification=?, decided_by=?, decided_at=? WHERE id=? AND verification != 'rejected'")
     .bind(state, String(user.id), at.toISOString(), d.id).run();
   if (upd.meta.changes !== 1) return reply("Bu kayıt başka biri tarafından karara bağlandı.");
 
   let footerNote;
-  if (state === "approved") {
+  if (state === "approved" && !wasApproved) {
     if (d.dispatch_type === "partner" && d.company_channel_id && rest) {
       try {
         const sent = await rest("POST", `/channels/${d.company_channel_id}/messages`, partnerChannelMessage(d));
@@ -517,18 +610,29 @@ export async function handleDispatchButton(it, user, ctx, action, id) {
       }
     }
     await linkApprovedDispatchToOrder(db, rest, d, at);
+  } else if (state === "rejected" && wasApproved) {
+    if (d.order_id) {
+      await adjustOrderCartons(db, rest, d.order_id, -(d.delivered_cartons ?? 0), at);
+    }
+    if (d.partner_message_id && d.company_channel_id && rest) {
+      try {
+        await rest("DELETE", `/channels/${d.company_channel_id}/messages/${d.partner_message_id}`);
+      } catch { }
+    }
   }
-  await audit(db, at, user.id, `dispatch_${state}`, `dispatch:${d.id}`, { dispatch_type: d.dispatch_type, cartons: d.delivered_cartons });
+
+  await audit(db, at, user.id, `dispatch_${state}`, `dispatch:${d.id}`, { dispatch_type: d.dispatch_type, cartons: d.delivered_cartons, wasApproved });
   const updated = await loadDispatchView(db, d.id);
   return { type: 7, data: shipmentMessage(updated, { channelId: updated.company_channel_id, footerNote }) };
 }
 
 export async function handleDispatchModal(it, user, ctx) {
-  const { db, now } = ctx;
+  const { db, rest, now } = ctx;
   if (!(await isShipmentReviewer(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
   const [, id] = String(it.data?.custom_id ?? "").split(":");
   const d = await loadDispatchView(db, id);
   if (!d) return reply("Sevkiyat kaydı bulunamadı.");
+  if (d.payment_status === "paid") return reply("Bu sevkiyatın ödemesi alınmış ve hesabı kapatılmış, değiştirilemez.");
 
   const fields = {};
   for (const row of it.data?.components ?? []) {
@@ -554,11 +658,14 @@ export async function handleDispatchModal(it, user, ctx) {
       newCompanyName = matched.name;
       newDispatchType = "partner";
     } else {
+      newCompanyId = null;
       newCompanyName = fields.company_name.slice(0, 80);
+      newDispatchType = "free_market";
     }
   }
 
-  const iso = now().toISOString();
+  const curNow = now();
+  const iso = curNow.toISOString();
   if (newCartons !== d.delivered_cartons) {
     await db.prepare("INSERT INTO dispatch_edits (dispatch_id_fk, edited_by, edited_at, field_name, old_value, new_value, reason) VALUES (?,?,?,?,?,?,?)")
       .bind(d.id, String(user.id), iso, "delivered_cartons", d.delivered_cartons == null ? null : String(d.delivered_cartons), String(newCartons), reason).run();
@@ -568,11 +675,40 @@ export async function handleDispatchModal(it, user, ctx) {
       .bind(d.id, String(user.id), iso, "company_name", d.company_name_snapshot, newCompanyName, reason).run();
   }
 
+  const companyChanged = newCompanyId !== d.company_id || newDispatchType !== d.dispatch_type;
   await db.prepare("UPDATE dispatches SET delivered_cartons=?, company_id=?, company_name_snapshot=?, dispatch_type=? WHERE id=?")
     .bind(newCartons, newCompanyId, newCompanyName, newDispatchType, d.id).run();
-  await audit(db, now(), user.id, "dispatch_edit", `dispatch:${d.id}`, { reason, newCartons, newCompanyName });
+  await audit(db, curNow, user.id, "dispatch_edit", `dispatch:${d.id}`, { reason, newCartons, newCompanyName });
 
-  const updated = await loadDispatchView(db, d.id);
+  let updated = await loadDispatchView(db, d.id);
+  if (d.verification === "approved") {
+    if (companyChanged) {
+      if (d.order_id) {
+        await adjustOrderCartons(db, rest, d.order_id, -(d.delivered_cartons ?? 0), curNow);
+        await db.prepare("UPDATE dispatches SET order_id=NULL WHERE id=?").bind(d.id).run();
+      }
+      if (d.partner_message_id && d.company_channel_id && rest) {
+        try { await rest("DELETE", `/channels/${d.company_channel_id}/messages/${d.partner_message_id}`); } catch { }
+        await db.prepare("UPDATE dispatches SET partner_message_id=NULL WHERE id=?").bind(d.id).run();
+      }
+      if (updated.dispatch_type === "partner" && updated.company_channel_id && rest) {
+        try {
+          const sent = await rest("POST", `/channels/${updated.company_channel_id}/messages`, partnerChannelMessage(updated));
+          await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, d.id).run();
+        } catch { }
+      }
+      await linkApprovedDispatchToOrder(db, rest, updated, curNow);
+    } else {
+      if (d.order_id && newCartons !== d.delivered_cartons) {
+        await adjustOrderCartons(db, rest, d.order_id, (newCartons ?? 0) - (d.delivered_cartons ?? 0), curNow);
+      }
+      if (d.partner_message_id && d.company_channel_id && rest) {
+        try { await rest("PATCH", `/channels/${d.company_channel_id}/messages/${d.partner_message_id}`, partnerChannelMessage(updated)); } catch { }
+      }
+    }
+    updated = await loadDispatchView(db, d.id);
+  }
+
   return { type: 7, data: shipmentMessage(updated, { channelId: updated.company_channel_id, editNote: `<@${user.id}> (${reason})` }) };
 }
 
@@ -836,57 +972,74 @@ export async function createManualDispatch(db, rest, member, actorDiscordId, par
   }
   if (dispatchType === "partner" && comp) {
     const activeOrd = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(comp.id).first();
-    if (!activeOrd) warnings.push(`${companyName} için Discord'da açılmış aktif sevkiyat yok (onaylanırsa /hesap defterine yine işlenir).`);
+    if (!activeOrd) warnings.push(`${companyName} için Discord'da açılmış aktif sevkiyat yok (yine de /hesap defterine işlendi).`);
   }
 
   const dispatchId = `manuel-${crypto.randomUUID()}`;
+  const isoNow = curNow.toISOString();
   const ins = await db.prepare(`
     INSERT INTO dispatches (
       dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type,
       started_at, completed_at, loaded_cartons, delivered_cartons, run_count, canceled_count,
-      status, verification, source_kind, warnings, received_at
-    ) VALUES (?,?,?,?,?,?,?, ?,?,?,?,?, 'completed','needs_review','manuel_discord',?,?)
+      status, verification, source_kind, warnings, decided_by, decided_at, received_at
+    ) VALUES (?,?,?,?,?,?,?, ?,?,?,?,?, 'completed','approved','manuel_discord',?,?,?,?)
   `).bind(
     dispatchId, member.id, vehicle.vehicle_code, comp?.id ?? null, companyName, dispatchType,
     new Date(startMs).toISOString(), new Date(endMs).toISOString(), koli, koli, runCount, 0,
-    JSON.stringify(warnings), curNow.toISOString()
+    JSON.stringify(warnings), "auto", isoNow, isoNow
   ).run();
   const id = ins.meta.last_row_id;
 
+  const view = {
+    id,
+    member_id: member.id,
+    company_id: comp?.id ?? null,
+    discord_id: member.discord_id ?? actorDiscordId,
+    full_name: member.full_name,
+    dispatch_type: dispatchType,
+    company_name_snapshot: companyName,
+    vehicle_name: vehicle.display_name,
+    capacity_cartons: vehicle.capacity_cartons,
+    delivered_cartons: koli,
+    run_count: runCount,
+    canceled_count: 0,
+    started_at: new Date(startMs).toISOString(),
+    completed_at: new Date(endMs).toISOString(),
+    order_counter_start: null,
+    order_counter_end: null,
+    verification: "approved",
+    decided_by: "auto",
+    decided_at: isoNow,
+    payment_status: "unpaid",
+    source_kind: "manuel_discord",
+    warnings,
+  };
+
+  if (dispatchType === "partner" && comp?.discord_channel_id && rest) {
+    try {
+      const sent = await rest("POST", `/channels/${comp.discord_channel_id}/messages`, partnerChannelMessage(view));
+      await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, id).run();
+    } catch { }
+  }
+  await linkApprovedDispatchToOrder(db, rest, view, curNow);
+
   const logChannel = await getSetting(db, "shipment_log_channel_id");
   if (logChannel && rest) {
-    const view = {
-      id, discord_id: member.discord_id ?? actorDiscordId, full_name: member.full_name,
-      dispatch_type: dispatchType, company_name_snapshot: companyName,
-      vehicle_name: vehicle.display_name, capacity_cartons: vehicle.capacity_cartons,
-      delivered_cartons: koli, run_count: runCount, canceled_count: 0,
-      started_at: new Date(startMs).toISOString(), completed_at: new Date(endMs).toISOString(),
-      order_counter_start: null, order_counter_end: null,
-      verification: "needs_review", source_kind: "manuel_discord", warnings,
-    };
     try {
       const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: comp?.discord_channel_id }));
       await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
     } catch { }
   }
-  return { ok: true, id, message: `Bildirimin yönetime (#sevkiyat-logları) iletildi ✅ (${companyName} • ${koli} koli)` };
+  return { ok: true, id, message: `✅ Bildirimin işlendi ve kayda geçti! (${companyName} • ${koli} koli)` };
 }
 
 async function cmdManuelSevkiyat(it, user, ctx) {
   const { db, rest, now } = ctx;
   const curNow = now();
-  const uname = String(user.username ?? "").trim().replace(/^@/, "").toLowerCase();
-  let member = await db.prepare("SELECT * FROM members WHERE discord_id=? AND status!='archived'").bind(String(user.id)).first();
-  if (!member && uname) {
-    member = await db.prepare("SELECT * FROM members WHERE discord_id IS NULL AND lower(discord_username)=? AND status!='archived'").bind(uname).first();
-    if (member) {
-      await db.prepare("UPDATE members SET discord_id=?, status='active', activated_at=COALESCE(activated_at,?) WHERE id=?")
-        .bind(String(user.id), curNow.toISOString(), member.id).run();
-    }
-  }
-  if (!member) return reply("Kadroda kaydın bulunamadı. Önce yöneticiden /sofor-ekle ile seni eklemesini iste.");
+  const found = await findOrAutoRegisterDriver(it, user, ctx);
+  if (found.error) return reply(found.error);
 
-  const res = await createManualDispatch(db, rest, member, String(user.id), {
+  const res = await createManualDispatch(db, rest, found.member, String(user.id), {
     arac: opt(it, "arac"),
     hedef: opt(it, "hedef"),
     koli: opt(it, "koli"),
