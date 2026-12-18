@@ -13,15 +13,26 @@ const hex = (u8) => [...new Uint8Array(u8)].map((b) => b.toString(16).padStart(2
 function makeCtx(extraEnv = {}) {
   const db = makeDb();
   const calls = [];
-  const rest = async (method, path, body) => { calls.push({ method, path, body }); return { id: "MSG" + calls.length }; };
+  const rest = async (method, path, body) => {
+    calls.push({ method, path, body });
+    if (method === "GET" && path.endsWith("/roles")) {
+      return [
+        { id: "ROLE_DRV", name: "Driver" },
+        { id: "ROLE_CHIEF", name: "Chief Driver" },
+      ];
+    }
+    return { id: "MSG" + calls.length };
+  };
   const env = { OWNER_DISCORD_ID: OWNER, GUILD_ID: "G1", DISCORD_APPLICATION_ID: "APP1", ...extraEnv };
   return { db, calls, env, rest, ctx: { db, env, rest, now: () => NOW } };
 }
 const user = (id, username) => ({ id, username, global_name: username });
-const cmd = (name, options, u, channel_id = "CH1", resolved = undefined) =>
-  ({ type: 2, guild_id: "G1", channel_id, member: { user: u }, data: { name, options, ...(resolved ? { resolved } : {}) } });
-const btn = (custom_id, u) => ({ type: 3, guild_id: "G1", member: { user: u }, data: { custom_id } });
-const sel = (custom_id, values, u) => ({ type: 3, guild_id: "G1", member: { user: u }, data: { custom_id, values } });
+const cmd = (name, options, u, channel_id = "CH1", resolved = undefined, roles = [], nick = undefined) =>
+  ({ type: 2, guild_id: "G1", channel_id, member: { user: u, roles, ...(nick ? { nick } : {}) }, data: { name, options, ...(resolved ? { resolved } : {}) } });
+const btn = (custom_id, u, roles = [], nick = undefined) =>
+  ({ type: 3, guild_id: "G1", member: { user: u, roles, ...(nick ? { nick } : {}) }, data: { custom_id } });
+const sel = (custom_id, values, u, roles = []) =>
+  ({ type: 3, guild_id: "G1", member: { user: u, roles }, data: { custom_id, values } });
 const roleSelect = (regId, roleId, roleName, u) => ({
   type: 3, guild_id: "G1", member: { user: u },
   data: { custom_id: `reg:role:${regId}`, component_type: 6, values: [roleId], resolved: { roles: { [roleId]: { id: roleId, name: roleName } } } },
@@ -118,7 +129,7 @@ test("cihaz config: 680 teslimat seviye kontrolü ve güncelleme bilgisi", async
   assert.equal(j.update_info.latest_version, "1.2.0");
 });
 
-test("sevkiyat gönderimi, modal düzenleme ve iş ortağı kanalına onay mesajı", async () => {
+test("tam otomatik sevkiyat işleme, sonradan modal düzenleme ve geri alma", async () => {
   const c = makeCtx();
   const token = await registerDriverAndGetToken(c, DRIVER, 100, "Mert Demir");
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
@@ -137,13 +148,20 @@ test("sevkiyat gönderimi, modal düzenleme ve iş ortağı kanalına onay mesaj
   }), c.env, deps);
   assert.equal(r1.status, 201);
   const j1 = await r1.json();
+  assert.equal(j1.verification, "approved");
   assert.ok(j1.warnings.some((w) => w.includes("Seviye uyumsuzluğu")));
+
+  // Otomatik olarak partner kanalına mesaj düşmüş olmalı
+  const partnerMsg = c.calls.find((x) => x.method === "POST" && x.path === "/channels/CH_TG/messages");
+  assert.ok(partnerMsg);
+  assert.match(partnerMsg.body.embeds[0].fields.find((f) => f.name === "Teslim Edilen Koli").value, /12 adet/);
 
   const rDup = await route(new Request("https://x.dev/api/v1/dispatches", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(payload),
   }), c.env, deps);
   assert.equal((await rDup.json()).duplicate, true);
 
+  // İşlenmiş sevkiyat sonradan düzenlenebilir -> partner kanalı mesajını günceller
   const modal = await handleInteraction(btn(`disp:edit:${j1.id}`, user(OWNER, "o")), c.ctx);
   assert.equal(modal.type, 9);
   const edited = await handleInteraction({
@@ -159,12 +177,13 @@ test("sevkiyat gönderimi, modal düzenleme ve iş ortağı kanalına onay mesaj
   }, c.ctx);
   assert.equal(edited.type, 7);
   assert.equal(c.db.raw.prepare("SELECT COUNT(*) n FROM dispatch_edits").get().n, 1);
+  assert.ok(c.calls.some((x) => x.method === "PATCH" && x.path.startsWith("/channels/CH_TG/messages/") && x.body?.embeds?.[0]?.fields?.some((f) => f.value.includes("15 adet"))));
 
-  const approved = await handleInteraction(btn(`disp:approve:${j1.id}`, user(OWNER, "o")), c.ctx);
-  assert.equal(approved.type, 7);
-  const partnerMsg = c.calls.find((x) => x.path === "/channels/CH_TG/messages");
-  assert.ok(partnerMsg);
-  assert.match(partnerMsg.body.embeds[0].fields.find((f) => f.name === "Teslim Edilen Koli").value, /15 adet/);
+  // Geri Al / Reddet -> partner kanalından mesajı siler
+  const rej = await handleInteraction(btn(`disp:reject:${j1.id}`, user(OWNER, "o")), c.ctx);
+  assert.equal(rej.type, 7);
+  assert.deepEqual(rej.data.components, []);
+  assert.ok(c.calls.some((x) => x.method === "DELETE" && x.path.startsWith("/channels/CH_TG/messages/")));
 });
 
 test("serbest piyasa, yönetici rapor yetkisi, CSV BOM ve cihaz iptali", async () => {
@@ -173,7 +192,7 @@ test("serbest piyasa, yönetici rapor yetkisi, CSV BOM ve cihaz iptali", async (
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
   const deps = { db: c.db, rest: c.rest, now: () => NOW };
 
-  const fm = await route(new Request("https://x.dev/api/v1/dispatches", {
+  await route(new Request("https://x.dev/api/v1/dispatches", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({
       dispatch_id: "fm-001", dispatch_type: "free_market", destination_name: "24/7 Market",
@@ -182,7 +201,6 @@ test("serbest piyasa, yönetici rapor yetkisi, CSV BOM ve cihaz iptali", async (
       order_counter_start: 301, order_counter_end: 301, status: "completed",
     }),
   }), c.env, deps);
-  await handleInteraction(btn(`disp:approve:${(await fm.json()).id}`, user(OWNER, "o")), c.ctx);
 
   const deniedRep = await handleInteraction(cmd("rapor", [{ name: "donem", value: "haftalik" }], user("999", "sofor")), c.ctx);
   assert.match(deniedRep.data.content, /yöneticileri/i);
@@ -207,6 +225,7 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
   const token = await registerDriverAndGetToken(c, DRIVER, 600, "Mert Demir");
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "pano" }], user(OWNER, "o"), "CH_BOARD"), c.ctx);
+  await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "tahsilat" }], user(OWNER, "o"), "CH_LEDGER"), c.ctx);
 
   const boardInit = c.calls.find((x) => x.path === "/channels/CH_BOARD/messages");
   assert.ok(boardInit);
@@ -223,7 +242,7 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
   assert.ok(c.calls.some((x) => x.method === "PATCH" && x.path.startsWith("/channels/CH_BOARD/messages/") && x.body?.embeds?.[0]?.description?.includes("Torque Garage")));
 
   const deps = { db: c.db, rest: c.rest, now: () => NOW };
-  const d1 = await route(new Request("https://x.dev/api/v1/dispatches", {
+  await route(new Request("https://x.dev/api/v1/dispatches", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({
       dispatch_id: "ord-d1", dispatch_type: "partner", vehicle_code: "pounder", company_code: "torque_garage",
@@ -231,12 +250,11 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
       loaded_cartons: 20, delivered_cartons: 20, run_count: 1, canceled_count: 0, order_counter_start: 601, order_counter_end: 601, status: "completed",
     }),
   }), c.env, deps);
-  await handleInteraction(btn(`disp:approve:${(await d1.json()).id}`, user(OWNER, "o")), c.ctx);
   assert.ok(c.calls.some((x) => x.path === "/channels/CH_TG/messages" && x.body?.embeds?.[0]?.title?.includes("Teslimat Bilgilendirmesi")));
 
   await handleInteraction(cmd("sevkiyat-tamamla", [{ name: "sevkiyat", value: "Torque Garage" }], user(OWNER, "o")), c.ctx);
 
-  // Açık sipariş olmadan gelen teslimat da haftalık /hesap defterine eklenir
+  // Açık sipariş olmadan gelen teslimat da otomatik onaylanır ve /hesap defterine eklenir
   const d2 = await route(new Request("https://x.dev/api/v1/dispatches", {
     method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: JSON.stringify({
@@ -245,50 +263,51 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
       loaded_cartons: 10, delivered_cartons: 10, run_count: 1, canceled_count: 0, order_counter_start: 602, order_counter_end: 602, status: "completed",
     }),
   }), c.env, deps);
-  const d2j = await d2.json();
-  assert.ok(d2j.warnings.some((w) => w.includes("aktif sevkiyat yok")));
-  await handleInteraction(btn(`disp:approve:${d2j.id}`, user(OWNER, "o")), c.ctx);
+  assert.ok((await d2.json()).warnings.some((w) => w.includes("aktif sevkiyat yok")));
 
   const hesapAll = await handleInteraction(cmd("hesap", [], user(OWNER, "o")), c.ctx);
+  assert.match(hesapAll.data.embeds[0].description, /Torque Garage.*30 koli.*\$3,000/);
   assert.equal(hesapAll.data.components[0].components[0].custom_id, "hesap:pick");
+
   const picked = await handleInteraction(sel("hesap:pick", ["1"], user(OWNER, "o")), c.ctx);
   assert.equal(picked.type, 4);
   assert.equal(picked.data.components[0].components[0].custom_id, "hesap:paid:1");
-  assert.match(hesapAll.data.embeds[0].description, /Torque Garage.*30 koli.*\$3,000/);
-
-  const hesapOne = await handleInteraction(cmd("hesap", [{ name: "sirket", value: "Torque Garage" }], user(OWNER, "o")), c.ctx);
-  assert.equal(hesapOne.data.components[0].components[0].custom_id, "hesap:paid:1");
 
   const paid = await handleInteraction(btn("hesap:paid:1", user(OWNER, "o")), c.ctx);
   assert.equal(paid.type, 7);
   assert.deepEqual(paid.data.components, []);
   assert.match(paid.data.embeds[0].fields.find((f) => f.name === "Ödeme Durumu").value, /ÖDEME ALINDI/);
   assert.ok(c.calls.some((x) => x.path === "/channels/CH_TG/messages" && x.body?.embeds?.[0]?.title?.includes("Ödeme Alındı")));
+  assert.ok(c.calls.some((x) => x.path === "/channels/CH_LEDGER/messages" && x.body?.embeds?.[0]?.title?.includes("Tahsilat Defteri")));
 
   const hesapAfter = await handleInteraction(cmd("hesap", [], user(OWNER, "o")), c.ctx);
   assert.match(hesapAfter.data.embeds[0].description, /açık alacak yok/i);
 });
 
-test("Canlı Pano Teslimat Bildir butonu, manuel sayaç artışı ve Chief Driver onay yetkisi", async () => {
+test("otomatik şoför kaydı (Driver rolüyle), Canlı Pano butonu ve Chief Driver geri alma yetkisi", async () => {
   const c = makeCtx();
-  await setApprovalChannel(c);
   await handleInteraction(cmd("kanal-ayarla", [{ name: "amac", value: "sevkiyat" }], user(OWNER, "o"), "CH_SHIP"), c.ctx);
   await handleInteraction(cmd("sirket-ekle", [{ name: "ad", value: "Ice Planet" }, { name: "kanal", value: "CH_IP" }], user(OWNER, "o")), c.ctx);
-  const chief = user("808", "chiefdrv");
-  await handleInteraction(cmd("sofor-ekle", [{ name: "ad_soyad", value: "Can Chief" }, { name: "kullanici", value: "808" }, { name: "rutbe", value: "Chief Driver" }], user(OWNER, "o"), "CH1", { users: { "808": chief } }), c.ctx);
 
-  const helpRes = await handleInteraction(btn("board:help", chief), c.ctx);
-  assert.match(helpRes.data.content, /Nasıl Çalışır/);
+  // Driver rolü olmayan yabancı engellenir
+  const noRoleDrv = await handleInteraction(btn("board:report", user("999", "yabanci"), []), c.ctx);
+  assert.match(noRoleDrv.data.content, /şoför rolün/i);
 
-  const pickRes = await handleInteraction(btn("board:report", chief), c.ctx);
+  // Driver rolü olan kişi /sofor-ekle yapılmadan otomatik kaydolur
+  const autoDrv = user("902", "otodrv");
+  const pickRes = await handleInteraction(btn("board:report", autoDrv, ["ROLE_DRV"], "Ege Kaya"), c.ctx);
   assert.equal(pickRes.type, 4);
-  await handleInteraction(sel("board:veh", ["pounder"], chief), c.ctx);
-  await handleInteraction(sel("board:comp", ["free_market"], chief), c.ctx);
-  const modal = await handleInteraction(btn("board:next", chief), c.ctx);
+  const autoMember = c.db.raw.prepare("SELECT * FROM members WHERE discord_id='902'").get();
+  assert.equal(autoMember.full_name, "Ege Kaya");
+  assert.equal(autoMember.status, "active");
+
+  await handleInteraction(sel("board:veh", ["pounder"], autoDrv, ["ROLE_DRV"]), c.ctx);
+  await handleInteraction(sel("board:comp", ["free_market"], autoDrv, ["ROLE_DRV"]), c.ctx);
+  const modal = await handleInteraction(btn("board:next", autoDrv, ["ROLE_DRV"]), c.ctx);
   assert.equal(modal.type, 9);
 
   const submitted = await handleInteraction({
-    type: 5, guild_id: "G1", member: { user: chief },
+    type: 5, guild_id: "G1", member: { user: autoDrv, roles: ["ROLE_DRV"] },
     data: {
       custom_id: "board_submit",
       components: [
@@ -299,17 +318,17 @@ test("Canlı Pano Teslimat Bildir butonu, manuel sayaç artışı ve Chief Drive
       ],
     },
   }, c.ctx);
-  assert.match(submitted.data.content, /44 koli/);
+  assert.match(submitted.data.content, /işlendi/i);
+  assert.equal(await getDriverCurrentCounter(c.db, autoMember.id, autoMember.counter_baseline), 3);
 
-  // 44 koli Pounder (20) ile 3 koşu sayılmalı ve sayaç 3 olmalı
-  const chiefMember = c.db.raw.prepare("SELECT id, counter_baseline FROM members WHERE discord_id='808'").get();
-  assert.equal(await getDriverCurrentCounter(c.db, chiefMember.id, chiefMember.counter_baseline), 3);
-
-  const deniedRapor = await handleInteraction(cmd("rapor", [{ name: "donem", value: "haftalik" }], chief), c.ctx);
+  // Chief Driver (Discord rolüyle) rapor çekemez ama sevkiyatı geri alabilir
+  const chief = user("808", "chiefdrv");
+  const deniedRapor = await handleInteraction(cmd("rapor", [{ name: "donem", value: "haftalik" }], chief, "CH1", undefined, ["ROLE_CHIEF"]), c.ctx);
   assert.match(deniedRapor.data.content, /yöneticileri/i);
 
-  const approved = await handleInteraction(btn("disp:approve:1", chief), c.ctx);
-  assert.equal(approved.type, 7);
+  const reverted = await handleInteraction(btn("disp:reject:1", chief, ["ROLE_CHIEF"]), c.ctx);
+  assert.equal(reverted.type, 7);
+  assert.equal(await getDriverCurrentCounter(c.db, autoMember.id, autoMember.counter_baseline), 0);
 });
 
 test("iş ortağı kendi kanalından /sevkiyat-ac çalıştırabilir, başka kanaldan engellenir", async () => {
