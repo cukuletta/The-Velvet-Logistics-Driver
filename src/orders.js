@@ -493,3 +493,10 @@ export async function linkApprovedDispatchToOrder(db, rest, dispatch, now = new 
   await refreshLiveBoard(db, rest, now);
   return order.id;
 }
+
+export async function adjustOrderCartons(db, rest, orderId, delta, now = new Date()) {
+  if (!orderId || !delta) return;
+  await db.prepare("UPDATE orders SET delivered_cartons = MAX(0, delivered_cartons + ?) WHERE id=?")
+    .bind(delta, orderId).run();
+  await refreshLiveBoard(db, rest, now);
+}
