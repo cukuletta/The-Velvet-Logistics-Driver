@@ -77,7 +77,7 @@ export async function renderLiveBoardPayload(db) {
         const prog = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli (Temsili)` : `${o.delivered_cartons} koli (Açık sipariş)`;
         return `🟢 **${o.company_name_snapshot}** — Teslim edilen: **${prog}**`;
       }).join("\n")
-    : "⚪ Şu an açık iş ortağı siparişi bulunmuyor. **Serbest Piyasa** teslimat yapabilirsiniz.";
+    : "⚪ Discord üzerinden bildirilmiş özel sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
 
   return {
     embeds: [{
