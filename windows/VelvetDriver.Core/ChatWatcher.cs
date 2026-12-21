@@ -39,8 +39,8 @@ public sealed class DomLineTracker
 
     private void TrimHistory()
     {
-        if (_history.Count > 500)
-            _history.RemoveRange(0, _history.Count - 500);
+        if (_history.Count > 2000)
+            _history.RemoveRange(0, _history.Count - 2000);
     }
 
     private static int FindNewTailStart(List<string> history, IReadOnlyList<string> curr)
