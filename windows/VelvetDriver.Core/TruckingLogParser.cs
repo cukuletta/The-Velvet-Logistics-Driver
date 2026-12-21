@@ -165,6 +165,10 @@ public sealed class ActiveTripTracker
     }
     private static readonly System.Text.RegularExpressions.Regex RemainingSlotRegex = new(@"aracında\s+(\d+)\s+kasa alanı kaldı", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
     private readonly HashSet<int> _currentRunLoadedSlots = new();
+    private bool _canAcceptUnload = true;
+    private bool _currentRunRouteStarted;
+    private int _currentRunLoadedCount;
+    private int _currentRunUnloadedCount;
     public int LoadedCartons { get; private set; }
     public int DeliveredCartons { get; private set; }
     public int CompletedRuns { get; private set; }
@@ -181,19 +185,36 @@ public sealed class ActiveTripTracker
             if (m.Success && int.TryParse(m.Groups[1].Value, out var slot) && !_currentRunLoadedSlots.Add(slot))
                 return false;
         }
+        else if (ev.Kind == TruckingEventKind.CrateUnloaded)
+        {
+            if (!_canAcceptUnload) return false;
+            if (_currentRunRouteStarted && _currentRunLoadedCount > 0 && _currentRunUnloadedCount >= _currentRunLoadedCount)
+                return false;
+        }
 
         _events.Add(ev);
         switch (ev.Kind)
         {
+            case TruckingEventKind.RouteStarted:
+                _canAcceptUnload = true;
+                _currentRunRouteStarted = true;
+                break;
             case TruckingEventKind.CrateLoaded:
+                _canAcceptUnload = true;
+                _currentRunLoadedCount++;
                 LoadedCartons++;
                 break;
             case TruckingEventKind.CrateUnloaded:
                 _currentRunLoadedSlots.Clear();
+                _currentRunUnloadedCount++;
                 DeliveredCartons++;
                 break;
             case TruckingEventKind.OrderCompleted:
                 _currentRunLoadedSlots.Clear();
+                _canAcceptUnload = false;
+                _currentRunRouteStarted = false;
+                _currentRunLoadedCount = 0;
+                _currentRunUnloadedCount = 0;
                 CompletedRuns++;
                 if (ev.OrderCounter is int c)
                 {
@@ -203,6 +224,10 @@ public sealed class ActiveTripTracker
                 break;
             case TruckingEventKind.RouteCanceled:
                 _currentRunLoadedSlots.Clear();
+                _canAcceptUnload = false;
+                _currentRunRouteStarted = false;
+                _currentRunLoadedCount = 0;
+                _currentRunUnloadedCount = 0;
                 CanceledRuns++;
                 break;
         }
