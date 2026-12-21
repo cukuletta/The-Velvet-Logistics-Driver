@@ -380,7 +380,7 @@ public partial class MainWindow : Window
         if (_activeParser is null || _activeTrip is null) return;
         var ev = _activeParser.FeedLine(line);
         if (ev is null) return;
-        _activeTrip.AddEvent(ev);
+        if (!_activeTrip.AddEvent(ev)) return;
         LiveLogList.Items.Insert(0, ev.RawLine);
         UpdateLiveCounters();
     }
