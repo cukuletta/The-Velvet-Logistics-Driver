@@ -239,7 +239,7 @@ test("Canlı Pano, ek kanalsız sipariş aç/kapat ve haftalık /hesap tahsilat 
   const openRes = await handleInteraction(cmd("sevkiyat-ac", [{ name: "sirket", value: "Torque Garage" }, { name: "miktar", value: 1500 }], user(OWNER, "o")), c.ctx);
   assert.match(openRes.data.content, /Canlı Panoya eklendi/);
   assert.equal(c.calls.some((x) => x.method === "POST" && x.path === "/guilds/G1/channels"), false);
-  assert.ok(c.calls.some((x) => x.method === "PATCH" && x.path.startsWith("/channels/CH_BOARD/messages/") && x.body?.embeds?.[0]?.description?.includes("Torque Garage")));
+  assert.ok(c.calls.some((x) => x.method === "POST" && x.path === "/channels/CH_BOARD/messages" && x.body?.embeds?.[0]?.description?.includes("Torque Garage")));
 
   const deps = { db: c.db, rest: c.rest, now: () => NOW };
   await route(new Request("https://x.dev/api/v1/dispatches", {
