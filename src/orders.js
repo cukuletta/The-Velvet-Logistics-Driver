@@ -97,18 +97,21 @@ export async function renderLiveBoardPayload(db) {
   };
 }
 
-export async function refreshLiveBoard(db, rest, now = new Date()) {
+export async function refreshLiveBoard(db, rest, now = new Date(), repostToBottom = false) {
   if (!rest) return null;
   const chanId = await getSetting(db, "board_channel_id");
   if (!chanId) return null;
   const msgId = await getSetting(db, "board_message_id");
   const payload = await renderLiveBoardPayload(db);
 
-  if (msgId) {
+  if (msgId && !repostToBottom) {
     try {
       await rest("PATCH", `/channels/${chanId}/messages/${msgId}`, payload);
       return msgId;
     } catch { }
+  }
+  if (msgId && repostToBottom) {
+    try { await rest("DELETE", `/channels/${chanId}/messages/${msgId}`); } catch { }
   }
   try {
     const posted = await rest("POST", `/channels/${chanId}/messages`, payload);
@@ -116,6 +119,17 @@ export async function refreshLiveBoard(db, rest, now = new Date()) {
     return posted?.id ?? null;
   } catch {
     return null;
+  }
+}
+
+async function deleteOrderPing(db, rest, order) {
+  if (!rest || !order?.summary_message_id) return;
+  const boardChan = await getSetting(db, "board_channel_id");
+  if (!boardChan) return;
+  try { await rest("DELETE", `/channels/${boardChan}/messages/${order.summary_message_id}`); } catch { }
+  const lastPing = await getSetting(db, "board_ping_message_id");
+  if (lastPing === String(order.summary_message_id)) {
+    await db.prepare("DELETE FROM settings WHERE key='board_ping_message_id'").run();
   }
 }
 
@@ -170,6 +184,10 @@ async function cmdSevkiyatAc(it, user, ctx) {
   const boardChan = await getSetting(db, "board_channel_id");
   const guildId = it.guild_id ?? env.GUILD_ID;
   if (boardChan && rest && guildId) {
+    const oldPingId = await getSetting(db, "board_ping_message_id");
+    if (oldPingId) {
+      try { await rest("DELETE", `/channels/${boardChan}/messages/${oldPingId}`); } catch { }
+    }
     const roleIds = [];
     try {
       const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
@@ -183,12 +201,18 @@ async function cmdSevkiyatAc(it, user, ctx) {
     const mention = roleIds.length ? `${roleIds.map((id) => `<@&${id}>`).join(" ")} ` : "";
     const qtyNote = miktar ? ` (Hedef: ${miktar} koli)` : "";
     try {
-      await rest("POST", `/channels/${boardChan}/messages`, {
+      const pingMsg = await rest("POST", `/channels/${boardChan}/messages`, {
         content: `${mention}🚚 **${comp.name}** için yeni aktif sevkiyat açıldı!${qtyNote}`,
         allowed_mentions: { roles: roleIds },
       });
+      if (pingMsg?.id) {
+        await db.prepare("UPDATE orders SET summary_message_id=? WHERE id=?").bind(String(pingMsg.id), orderId).run();
+        await setSetting(db, curNow, "board_ping_message_id", String(pingMsg.id));
+      }
     } catch { }
   }
+
+  await refreshLiveBoard(db, rest, curNow, true);
 
   if (!approver && rest) {
     const shipChan = await getSetting(db, "shipment_log_channel_id");
@@ -218,6 +242,7 @@ async function cmdSevkiyatTamamla(it, user, ctx) {
 
   const curNow = now();
   await db.prepare("UPDATE orders SET status='completed', completed_at=? WHERE id=?").bind(curNow.toISOString(), order.id).run();
+  await deleteOrderPing(db, rest, order);
   await refreshLiveBoard(db, rest, curNow);
 
   const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(order.company_id).first();
@@ -250,6 +275,7 @@ async function cmdSevkiyatIptal(it, user, ctx) {
 
   const curNow = now();
   await db.prepare("UPDATE orders SET status='canceled', completed_at=? WHERE id=?").bind(curNow.toISOString(), order.id).run();
+  await deleteOrderPing(db, rest, order);
   await refreshLiveBoard(db, rest, curNow);
   await audit(db, curNow, user.id, "order_cancel", `order:${order.id}`, null);
   return reply(`**${order.company_name_snapshot}** aktif sevkiyatı iptal edildi ve Canlı Panodan kaldırıldı ✅`);
@@ -433,7 +459,7 @@ async function cmdPanoYenile(it, user, ctx) {
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
   const chan = await getSetting(db, "board_channel_id");
   if (!chan) return reply("Önce #teslimat-bildir kanalında `/kanal-ayarla amac:Teslimat Bildir & Canlı Pano` çalıştır.");
-  await refreshLiveBoard(db, rest, now());
+  await refreshLiveBoard(db, rest, now(), true);
   return reply("Canlı Sevkiyat Panosu yenilendi ✅");
 }
 
