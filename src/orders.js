@@ -75,22 +75,22 @@ export async function renderLiveBoardPayload(db) {
   const lines = active.length
     ? active.map((o) => {
         const prog = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli (Temsili)` : `${o.delivered_cartons} koli (Açık sipariş)`;
-        return `🟢 **${o.company_name_snapshot}** — Teslim edilen: **${prog}**`;
+        return `**${o.company_name_snapshot}** — Teslim edilen: **${prog}**`;
       }).join("\n")
-    : "⚪ Discord üzerinden bildirilmiş özel sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
+    : "Oyun içi sipariş listesini kontrol edin, iş ortaklarımızdan sipariş gözüküyorsa sisteme işleyebilirsiniz. Yoksa **Serbest Piyasa** çalışabilirsiniz.";
 
   return {
     embeds: [{
-      title: "🚚 Velvet Logistics — Canlı Sevkiyat Panosu",
-      description: `${lines}\n\n📱 **ELD Tableti Kullananlar:** Uygulamadan aracını ve firmayı seçip **Turu Başlat**'a bas.\n📝 **Program Kullanmayanlar:** Aşağıdaki **Teslimat Bildir** butonuna bas.`,
+      title: "The Velvet Logistics — Canlı Sevkiyat Panosu",
+      description: lines,
       color: active.length ? 0x2ecc71 : 0x64748b,
       footer: { text: "Ekstra kanala gitmene gerek yok • Tüm işlemler bu panodan takip edilir." },
     }],
     components: [{
       type: 1,
       components: [
-        { type: 2, style: 3, label: "📦 Teslimat Bildir", custom_id: "board:report" },
-        { type: 2, style: 2, label: "❓ Nasıl Çalışır?", custom_id: "board:help" },
+        { type: 2, style: 3, label: "Teslimat Bildir", custom_id: "board:report" },
+        { type: 2, style: 2, label: "Nasıl Çalışır?", custom_id: "board:help" },
       ],
     }],
     allowed_mentions: { parse: [] },
