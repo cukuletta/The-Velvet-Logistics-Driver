@@ -177,21 +177,38 @@ function slugCode(name) {
   return String(name ?? "").replace(/[çğıİöşüÇĞÖŞÜ]/g, (c) => tr[c] ?? c).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
 }
 
+const foldSearch = (s) => String(s ?? "").trim().toLocaleLowerCase("tr").replace(/ı/g, "i");
+
 async function findMember(db, input, includeArchived = false) {
-  const q = String(input ?? "").trim();
+  let q = String(input ?? "").trim();
   if (!q) return { error: "Şoför belirtilmedi." };
+  const mentionId = q.match(/^<@!?(\d+)>$/)?.[1];
+  if (mentionId) q = mentionId;
+
   const statusCond = includeArchived ? "status='archived'" : "status!='archived'";
   if (/^\d+$/.test(q)) {
-    const m = await db.prepare(`SELECT * FROM members WHERE id=? AND ${statusCond}`).bind(Number(q)).first();
-    return m ? { member: m } : { error: "Şoför bulunamadı." };
+    const m = await db.prepare(`SELECT * FROM members WHERE (id=? OR discord_id=?) AND ${statusCond}`).bind(Number(q), q).first();
+    if (m) return { member: m };
+    const other = await db.prepare("SELECT status FROM members WHERE id=? OR discord_id=?").bind(Number(q), q).first();
+    if (other) return { error: other.status === "archived" ? "Bu şoför zaten arşivlenmiş." : "Bu şoför arşivli değil." };
+    return { error: "Şoför bulunamadı." };
   }
-  const exact = (await db.prepare(`SELECT * FROM members WHERE ${statusCond} AND (lower(full_name)=lower(?) OR lower(discord_username)=?)`)
-    .bind(q, normUsername(q)).all()).results;
+
+  const cleaned = q.replace(/\s*\(@[^)]*\)\s*$/, "").trim();
+  const qFold = foldSearch(cleaned);
+  const qUser = normUsername(cleaned);
+  const rows = (await db.prepare(`SELECT * FROM members WHERE ${statusCond}`).all()).results;
+
+  const exact = rows.filter((m) => foldSearch(m.full_name) === qFold || (m.discord_username && normUsername(m.discord_username) === qUser));
   if (exact.length === 1) return { member: exact[0] };
-  const like = (await db.prepare(`SELECT * FROM members WHERE ${statusCond} AND (lower(full_name) LIKE ? OR lower(discord_username) LIKE ?)`)
-    .bind(`%${q.toLowerCase()}%`, `%${normUsername(q)}%`).all()).results;
+
+  const like = rows.filter((m) => foldSearch(m.full_name).includes(qFold) || (m.discord_username && normUsername(m.discord_username).includes(qUser)));
   if (like.length === 1) return { member: like[0] };
   if (like.length > 1) return { error: `Birden fazla şoför eşleşti (${like.map((x) => x.full_name).slice(0, 5).join(", ")}). Listeden seç.` };
+
+  const allAny = (await db.prepare("SELECT full_name, status FROM members").all()).results;
+  const inOther = allAny.find((m) => foldSearch(m.full_name) === qFold);
+  if (inOther) return { error: inOther.status === "archived" ? "Bu şoför zaten arşivlenmiş." : "Bu şoför arşivli değil." };
   return { error: "Şoför bulunamadı." };
 }
 
@@ -220,8 +237,10 @@ export async function handleAutocomplete(it, ctx) {
 
   if (focused.name === "sofor") {
     const cond = cmdName === "sofor-aktiflestir" ? "status='archived'" : "status!='archived'";
-    const rows = (await db.prepare(`SELECT id, full_name, discord_username FROM members WHERE ${cond} AND (lower(full_name) LIKE ? OR lower(COALESCE(discord_username,'')) LIKE ?) ORDER BY full_name LIMIT 25`)
-      .bind(`%${q}%`, `%${q}%`).all()).results;
+    const qFold = foldSearch(focused.value ?? "");
+    const rows = (await db.prepare(`SELECT id, full_name, discord_username FROM members WHERE ${cond} ORDER BY full_name`).all()).results
+      .filter((m) => !qFold || foldSearch(m.full_name).includes(qFold) || foldSearch(m.discord_username ?? "").includes(qFold))
+      .slice(0, 25);
     return {
       type: 8,
       data: { choices: rows.map((m) => ({ name: `${m.full_name}${m.discord_username ? ` (@${m.discord_username})` : ""}`.slice(0, 100), value: String(m.id) })) },
