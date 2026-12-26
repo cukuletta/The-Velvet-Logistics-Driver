@@ -233,7 +233,13 @@ export async function handleAutocomplete(it, ctx) {
     return { type: 8, data: { choices: rows.map((r) => ({ name: `${r.position}. ${r.name}`.slice(0, 100), value: String(r.id) })) } };
   }
   if (focused.name === "sirket") {
-    if (cmdName === "sevkiyat-ac" && !(await isApprover(db, ctx.env, (it.member?.user ?? it.user)?.id))) {
+    const uid = (it.member?.user ?? it.user)?.id;
+    let canPickAny = await isApprover(db, ctx.env, uid);
+    if (!canPickAny && cmdName === "siparis-ac") {
+      const m = await db.prepare("SELECT 1 FROM members m JOIN ranks r ON r.id=m.rank_id WHERE m.discord_id=? AND m.status!='archived' AND lower(r.name) IN ('chief driver','head driver','warehouse manager','vice president','president','founder')").bind(String(uid)).first();
+      canPickAny = !!m;
+    }
+    if (cmdName === "siparis-ac" && !canPickAny) {
       const own = await db.prepare("SELECT id, name FROM companies WHERE discord_channel_id=? AND status!='archived'")
         .bind(String(it.channel_id ?? "")).all();
       return { type: 8, data: { choices: own.results.map((c) => ({ name: c.name.slice(0, 100), value: String(c.id) })) } };
@@ -251,7 +257,7 @@ export async function handleAutocomplete(it, ctx) {
       data: { choices: rows.map((c) => ({ name: `🏢 ${c.name}`.slice(0, 100), value: String(c.id) })) },
     };
   }
-  if (focused.name === "sevkiyat") {
+  if (focused.name === "siparis") {
     const rows = (await db.prepare("SELECT id, company_name_snapshot, delivered_cartons, requested_cartons FROM orders WHERE status='active' AND lower(company_name_snapshot) LIKE ? ORDER BY id DESC LIMIT 25")
       .bind(`%${q}%`).all()).results;
     return {
