@@ -155,10 +155,11 @@ export async function handleBoardModal(it, user, ctx) {
     koli: Number(fields.koli),
     baslangic_saati: fields.baslangic_saati,
     bitis_saati: fields.bitis_saati,
-  }, curNow);
+  }, curNow, ctx.waitUntil);
 
   if (res.ok) {
     await db.prepare("DELETE FROM settings WHERE key=?").bind(draftKey(user.id)).run();
+    return { type: 7, data: { content: res.message, embeds: [], components: [] } };
   }
   return reply(res.message);
 }
