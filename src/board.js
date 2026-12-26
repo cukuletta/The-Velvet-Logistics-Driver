@@ -17,7 +17,7 @@ async function buildPickerPayload(db, member, draft) {
   const activeSet = new Set(activeOrders.map((o) => Number(o.company_id)));
   const companies = (await db.prepare("SELECT id, name FROM companies WHERE status='active' ORDER BY name ASC").all()).results
     .sort((a, b) => (activeSet.has(b.id) ? 1 : 0) - (activeSet.has(a.id) ? 1 : 0) || a.name.localeCompare(b.name, "tr"))
-    .slice(0, 24);
+    .slice(0, 49);
 
   const vehOptions = vehicles.map((v) => ({
     label: `${counter < v.min_deliveries ? "🔒 " : ""}${v.display_name} (${v.capacity_cartons} koli)`.slice(0, 100),
@@ -26,20 +26,43 @@ async function buildPickerPayload(db, member, draft) {
     default: draft.vehicle_code === v.vehicle_code,
   }));
 
-  const compOptions = [
-    ...companies.map((c) => ({
-      label: `${activeSet.has(c.id) ? "🟢 " : "🏢 "}${c.name}`.slice(0, 100),
-      description: activeSet.has(c.id) ? "Şu an açık sipariş var" : "Anlaşmalı iş ortağı",
-      value: String(c.id),
-      default: draft.target === String(c.id),
-    })),
-    {
-      label: "🌐 Serbest Piyasa (Diğer İşletme)",
-      description: "Anlaşmalı firma dışında teslimat yaptım",
-      value: "free_market",
-      default: draft.target === "free_market",
-    },
+  const toCompOpt = (c) => ({
+    label: `${activeSet.has(c.id) ? "🟢 " : "🏢 "}${c.name}`.slice(0, 100),
+    description: activeSet.has(c.id) ? "Şu an açık sipariş var" : "Anlaşmalı iş ortağı",
+    value: String(c.id),
+    default: draft.target === String(c.id),
+  });
+  const freeOpt = {
+    label: "🌐 Serbest Piyasa (Diğer İşletme)",
+    description: "Anlaşmalı firma dışında teslimat yaptım",
+    value: "free_market",
+    default: draft.target === "free_market",
+  };
+
+  const components = [
+    { type: 1, components: [{ type: 3, custom_id: "board:veh", placeholder: "1. Kullandığın aracı seç...", options: vehOptions }] },
   ];
+
+  if (companies.length <= 24) {
+    components.push({
+      type: 1,
+      components: [{ type: 3, custom_id: "board:comp", placeholder: "2. Firma veya Serbest Piyasa seç...", options: [...companies.map(toCompOpt), freeOpt] }],
+    });
+  } else {
+    components.push({
+      type: 1,
+      components: [{ type: 3, custom_id: "board:comp", placeholder: "2. Firma seç (1. Liste)...", options: companies.slice(0, 25).map(toCompOpt) }],
+    });
+    components.push({
+      type: 1,
+      components: [{ type: 3, custom_id: "board:comp2", placeholder: "2b. Diğer firmalar / Serbest Piyasa...", options: [...companies.slice(25).map(toCompOpt), freeOpt] }],
+    });
+  }
+
+  components.push({
+    type: 1,
+    components: [{ type: 2, style: 3, label: "📝 Koli ve Saatleri Gir →", custom_id: "board:next" }],
+  });
 
   const selVeh = vehicles.find((v) => v.vehicle_code === draft.vehicle_code);
   const selCompName = draft.target === "free_market"
@@ -56,11 +79,7 @@ async function buildPickerPayload(db, member, draft) {
         { name: "Seçilen Hedef", value: selCompName, inline: true },
       ],
     }],
-    components: [
-      { type: 1, components: [{ type: 3, custom_id: "board:veh", placeholder: "1. Kullandığın aracı seç...", options: vehOptions }] },
-      { type: 1, components: [{ type: 3, custom_id: "board:comp", placeholder: "2. Firma veya Serbest Piyasa seç...", options: compOptions }] },
-      { type: 1, components: [{ type: 2, style: 3, label: "📝 Koli ve Saatleri Gir →", custom_id: "board:next" }] },
-    ],
+    components,
     flags: 64,
     allowed_mentions: { parse: [] },
   };
@@ -99,7 +118,7 @@ export async function handleBoardButton(it, user, ctx, action) {
     return { type: 7, data: await buildPickerPayload(db, member, draft) };
   }
 
-  if (action === "comp") {
+  if (action === "comp" || action === "comp2") {
     draft.target = it.data?.values?.[0] ?? null;
     await setSetting(db, curNow, draftKey(user.id), JSON.stringify(draft));
     return { type: 7, data: await buildPickerPayload(db, member, draft) };
