@@ -319,6 +319,8 @@ test("otomatik şoför kaydı (Driver rolüyle), Canlı Pano butonu ve Chief Dri
     },
   }, c.ctx);
   assert.match(submitted.data.content, /işlendi/i);
+  assert.equal(submitted.type, 7);
+  assert.deepEqual(submitted.data.components, []);
   assert.equal(await getDriverCurrentCounter(c.db, autoMember.id, autoMember.counter_baseline), 3);
 
   // Chief Driver (Discord rolüyle) rapor çekemez ama sevkiyatı geri alabilir
