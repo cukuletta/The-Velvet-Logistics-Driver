@@ -1,6 +1,6 @@
 // Kayıt/onay mantığı ve etkileşim yönlendirme.
 import { ADMIN_COMMANDS, handleAdminCommand, handleAutocomplete } from "./admin.js";
-import { ORDER_COMMANDS, handleOrderCommand, handleOrderButton, refreshLiveBoard } from "./orders.js";
+import { ORDER_COMMANDS, handleOrderCommand, handleOrderButton, handlePartnerButton, handlePartnerModal, refreshLiveBoard } from "./orders.js";
 import { DISPATCH_COMMANDS, handleDispatchCommand, handleDispatchButton, handleDispatchModal } from "./dispatches.js";
 import { handleBoardButton, handleBoardModal } from "./board.js";
 
@@ -363,11 +363,13 @@ export async function handleInteraction(it, ctx) {
     if (ns === "disp") return handleDispatchButton(it, user, ctx, action, id);
     if (ns === "order" || ns === "hesap") return handleOrderButton(it, user, ctx, action, id);
     if (ns === "board") return handleBoardButton(it, user, ctx, action);
+    if (ns === "partner") return handlePartnerButton(it, user, ctx, action, id);
   }
   if (it.type === 5) {
     const cid = String(it.data?.custom_id ?? "");
     if (cid.startsWith("disp_edit:")) return handleDispatchModal(it, user, ctx);
     if (cid === "board_submit") return handleBoardModal(it, user, ctx);
+    if (cid.startsWith("partner_open:")) return handlePartnerModal(it, user, ctx);
   }
   return reply("Desteklenmeyen etkileşim.");
 }
