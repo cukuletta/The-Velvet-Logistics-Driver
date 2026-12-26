@@ -935,7 +935,7 @@ function parseTrClockInput(raw, fallbackTrDate) {
   return null;
 }
 
-export async function createManualDispatch(db, rest, member, actorDiscordId, params, curNow = new Date()) {
+export async function createManualDispatch(db, rest, member, actorDiscordId, params, curNow = new Date(), waitUntil = null) {
   const vq = String(params?.arac ?? "").replace(/\s*\(.*$/, "").trim();
   const vehicle = await db.prepare("SELECT * FROM vehicles WHERE active=1 AND (vehicle_code=? OR lower(display_name)=lower(?))").bind(vq, vq).first();
   if (!vehicle) return { ok: false, message: "Geçersiz veya pasif araç." };
@@ -1015,21 +1015,28 @@ export async function createManualDispatch(db, rest, member, actorDiscordId, par
     warnings,
   };
 
-  if (dispatchType === "partner" && comp?.discord_channel_id && rest) {
-    try {
-      const sent = await rest("POST", `/channels/${comp.discord_channel_id}/messages`, partnerChannelMessage(view));
-      await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, id).run();
-    } catch { }
-  }
-  await linkApprovedDispatchToOrder(db, rest, view, curNow);
-
-  const logChannel = await getSetting(db, "shipment_log_channel_id");
-  if (logChannel && rest) {
-    try {
-      const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: comp?.discord_channel_id }));
-      await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
-    } catch { }
-  }
+  const bg = (async () => {
+    const tasks = [];
+    if (dispatchType === "partner" && comp?.discord_channel_id && rest) {
+      tasks.push(
+        rest("POST", `/channels/${comp.discord_channel_id}/messages`, partnerChannelMessage(view))
+          .then((sent) => sent?.id ? db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent.id, id).run() : null)
+          .catch(() => {})
+      );
+    }
+    tasks.push(linkApprovedDispatchToOrder(db, rest, view, curNow).catch(() => {}));
+    const logChannel = await getSetting(db, "shipment_log_channel_id");
+    if (logChannel && rest) {
+      tasks.push(
+        rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: comp?.discord_channel_id }))
+          .then((msg) => msg?.id ? db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg.id, id).run() : null)
+          .catch(() => {})
+      );
+    }
+    await Promise.allSettled(tasks);
+  })();
+  if (waitUntil) waitUntil(bg);
+  else await bg;
   return { ok: true, id, message: `✅ Bildirimin işlendi ve kayda geçti! (${companyName} • ${koli} koli)` };
 }
 
@@ -1045,7 +1052,7 @@ async function cmdManuelSevkiyat(it, user, ctx) {
     koli: opt(it, "koli"),
     baslangic_saati: opt(it, "baslangic_saati"),
     bitis_saati: opt(it, "bitis_saati"),
-  }, curNow);
+  }, curNow, ctx.waitUntil);
   return reply(res.message);
 }
 
