@@ -18,6 +18,7 @@ export async function route(request, env, deps = {}) {
   const db = deps.db ?? env.DB;
   const rest = deps.rest ?? discordRest(env);
   const now = deps.now ?? (() => new Date());
+  const waitUntil = deps.waitUntil;
   const url = new URL(request.url);
   const { pathname } = url;
 
@@ -28,7 +29,7 @@ export async function route(request, env, deps = {}) {
     if (!ok) return new Response("Geçersiz imza", { status: 401 });
     let interaction;
     try { interaction = JSON.parse(body); } catch { return new Response("Bozuk istek", { status: 400 }); }
-    const res = await handleInteraction(interaction, { db, env, rest, now });
+    const res = await handleInteraction(interaction, { db, env, rest, now, waitUntil });
     if (res instanceof Response) return res;
     if (res instanceof FormData) return new Response(res, { status: 200 });
     return json(res);
@@ -79,8 +80,8 @@ export async function route(request, env, deps = {}) {
 }
 
 export default {
-  async fetch(request, env) {
-    try { return await route(request, env); }
+  async fetch(request, env, execCtx) {
+    try { return await route(request, env, { waitUntil: (p) => execCtx.waitUntil(p) }); }
     catch (e) { console.error(e); return json({ error: "Sunucu hatası." }, 500); }
   },
 };
