@@ -1,4 +1,4 @@
-// Canlı sevkiyat panosu, ek kanalsız sipariş takibi ve haftalık /hesap tahsilat defteri.
+// Canlı sevkiyat panosu, /siparis-* komutları, Chief Driver yetkisi, firma kanalı buton paneli ve /hesap defteri.
 const TR_OFFSET_MS = 3 * 3600 * 1000;
 const pad2 = (n) => String(n).padStart(2, "0");
 const toTr = (isoOrDate) => new Date((isoOrDate instanceof Date ? isoOrDate.getTime() : Date.parse(isoOrDate)) + TR_OFFSET_MS);
@@ -11,7 +11,7 @@ function fmtTrDateTime(iso) {
 
 export const ORDER_COMMANDS = [
   {
-    name: "sevkiyat-ac", type: 1, description: "İş ortağı için aktif sevkiyat başlat (Canlı Panoya ekler)",
+    name: "siparis-ac", type: 1, description: "İş ortağı için aktif sipariş başlat (Canlı Panoya ekler)",
     options: [
       { type: 3, name: "sirket", description: "İş ortağı seç (kendi kanalında boş bırakılabilir)", required: false, autocomplete: true },
       { type: 4, name: "miktar", description: "Temsili sipariş koli sayısı (isteğe bağlı)", required: false },
@@ -24,20 +24,24 @@ export const ORDER_COMMANDS = [
     ],
   },
   {
-    name: "sevkiyat-tamamla", type: 1, description: "(Yönetim) Aktif sevkiyatı kapat (Panodan kaldırır, /hesap defteri açık kalır)",
-    options: [{ type: 3, name: "sevkiyat", description: "Kapatılacak aktif sevkiyat", required: true, autocomplete: true }],
+    name: "siparis-kapat", type: 1, description: "(Yönetim / Chief Driver) Aktif siparişi kapat (Panodan kaldırır)",
+    options: [{ type: 3, name: "siparis", description: "Kapatılacak aktif sipariş", required: true, autocomplete: true }],
   },
   {
-    name: "sevkiyat-iptal", type: 1, description: "(Yönetim) Açık sevkiyatı iptal et (Panodan kaldırır)",
-    options: [{ type: 3, name: "sevkiyat", description: "İptal edilecek sevkiyat", required: true, autocomplete: true }],
+    name: "siparis-iptal", type: 1, description: "(Yönetim / Chief Driver) Açık siparişi iptal et (Panodan kaldırır)",
+    options: [{ type: 3, name: "siparis", description: "İptal edilecek sipariş", required: true, autocomplete: true }],
   },
-  { name: "sevkiyatlar", type: 1, description: "(Yönetim) Açık aktif sevkiyatları listele" },
+  { name: "siparisler", type: 1, description: "(Yönetim / Chief Driver) Açık aktif siparişleri listele" },
   { name: "hesap", type: 1, description: "(Yönetim) Haftalık tahsilat defteri — ödenmemiş alacakları listele" },
   {
     name: "hesap-kapat", type: 1, description: "(Yönetim) Bir firmanın açık hesabını kapat ve ödeme alındı bildirimi gönder",
     options: [{ type: 3, name: "sirket", description: "Hesabı kapatılacak firma", required: true, autocomplete: true }],
   },
-  { name: "pano-yenile", type: 1, description: "(Yönetim) #teslimat-bildir kanalındaki Canlı Sevkiyat Panosunu yenile" },
+  { name: "pano-yenile", type: 1, description: "(Yönetim) #teslimat-bildir kanalındaki Canlı Panoyu yenile ve en alta taşı" },
+  {
+    name: "siparis-paneli", type: 1, description: "(Yönetim) İş ortağı kanallarına Sipariş Başlat/Durum kartı ve başlık linki ekle",
+    options: [{ type: 3, name: "sirket", description: "Tek firma seç (boş bırakılırsa eksik firmalara sırayla kurar)", required: false, autocomplete: true }],
+  },
 ];
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
@@ -48,6 +52,34 @@ const isOwner = (env, id) => String(id) === String(env.OWNER_DISCORD_ID);
 async function isApprover(db, env, id) {
   if (isOwner(env, id)) return true;
   return !!(await db.prepare("SELECT 1 AS x FROM managers WHERE discord_id=?").bind(String(id)).first());
+}
+
+const OPERATOR_RANKS = new Set(["chief driver", "head driver", "warehouse manager", "vice president", "president", "founder"]);
+
+async function isOperatorOrApprover(it, user, ctx) {
+  const { db, env, rest } = ctx;
+  if (await isApprover(db, env, user.id)) return true;
+
+  const member = await db.prepare(`
+    SELECT r.name AS rank_name
+    FROM members m
+    JOIN ranks r ON r.id = m.rank_id
+    WHERE m.discord_id = ? AND m.status != 'archived' AND r.archived = 0
+  `).bind(String(user.id)).first();
+  if (member?.rank_name && OPERATOR_RANKS.has(member.rank_name.trim().toLowerCase())) return true;
+
+  const memberRoles = Array.isArray(it.member?.roles) ? it.member.roles.map(String) : [];
+  const guildId = it.guild_id ?? env.GUILD_ID;
+  if (memberRoles.length > 0 && guildId && rest) {
+    try {
+      const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
+      if (Array.isArray(guildRoles)) {
+        const roleSet = new Set(memberRoles);
+        if (guildRoles.some((r) => roleSet.has(String(r.id)) && OPERATOR_RANKS.has(String(r.name ?? "").trim().toLowerCase()))) return true;
+      }
+    } catch { }
+  }
+  return false;
 }
 
 const getSetting = async (db, key) => (await db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first())?.value ?? null;
@@ -75,22 +107,22 @@ export async function renderLiveBoardPayload(db) {
   const lines = active.length
     ? active.map((o) => {
         const prog = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli (Temsili)` : `${o.delivered_cartons} koli (Açık sipariş)`;
-        return `**${o.company_name_snapshot}** — Teslim edilen: **${prog}**`;
+        return `🟢 **${o.company_name_snapshot}** — Teslim edilen: **${prog}**`;
       }).join("\n")
-    : "Oyun içi sipariş listesini kontrol edin, iş ortaklarımızdan sipariş gözüküyorsa sisteme işleyebilirsiniz. Yoksa **Serbest Piyasa** çalışabilirsiniz.";
+    : "⚪ Discord üzerinden bildirilmiş özel sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
 
   return {
     embeds: [{
-      title: "The Velvet Logistics — Canlı Sevkiyat Panosu",
-      description: lines,
+      title: "🚚 Velvet Logistics — Canlı Sevkiyat Panosu",
+      description: `${lines}\n\n📱 **ELD Tableti Kullananlar:** Uygulamadan aracını ve firmayı seçip **Turu Başlat**'a bas.\n📝 **Program Kullanmayanlar:** Aşağıdaki **Teslimat Bildir** butonuna bas.`,
       color: active.length ? 0x2ecc71 : 0x64748b,
       footer: { text: "Ekstra kanala gitmene gerek yok • Tüm işlemler bu panodan takip edilir." },
     }],
     components: [{
       type: 1,
       components: [
-        { type: 2, style: 3, label: "Teslimat Bildir", custom_id: "board:report" },
-        { type: 2, style: 2, label: "Nasıl Çalışır?", custom_id: "board:help" },
+        { type: 2, style: 3, label: "📦 Teslimat Bildir", custom_id: "board:report" },
+        { type: 2, style: 2, label: "❓ Nasıl Çalışır?", custom_id: "board:help" },
       ],
     }],
     allowed_mentions: { parse: [] },
@@ -133,20 +165,118 @@ async function deleteOrderPing(db, rest, order) {
   }
 }
 
-async function cmdSevkiyatAc(it, user, ctx) {
-  const { db, env, rest, now } = ctx;
-  const approver = await isApprover(db, env, user.id);
+async function openCompanyOrder(db, env, rest, comp, actorId, opts, curNow, guildId, waitUntil = null) {
+  const existing = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(comp.id).first();
+  if (existing) return { ok: false, message: `**${comp.name}** için zaten Canlı Panoda açık bir sipariş bulunuyor.` };
+
+  const miktar = opts.miktar;
+  if (miktar !== undefined && miktar !== null && (!Number.isInteger(miktar) || miktar < 1 || miktar > 1_000_000))
+    return { ok: false, message: "Miktar 1 ile 1.000.000 arasında tam sayı olmalı." };
+
+  const ownerName = opts.ownerName ?? comp.owner_name ?? null;
+  const commType = opts.commType ?? comp.commission_type ?? "percent";
+  const commVal = opts.commVal ?? comp.commission_value ?? 0;
+  if (typeof commVal !== "number" || commVal < 0 || commVal > 1_000_000) return { ok: false, message: "Komisyon değeri geçersiz." };
+
+  const ins = await db.prepare(`
+    INSERT INTO orders (company_id, company_name_snapshot, owner_name_snapshot, commission_type, commission_value, requested_cartons, delivered_cartons, discord_channel_id, status, payment_status, started_at, created_by)
+    VALUES (?,?,?,?,?,?,0,?,'active','pending',?,?)
+  `).bind(comp.id, comp.name, ownerName, commType, commVal, miktar ?? null, comp.discord_channel_id ?? null, curNow.toISOString(), String(actorId)).run();
+  const orderId = ins.meta.last_row_id;
+
+  const bg = (async () => {
+    const boardChan = await getSetting(db, "board_channel_id");
+    if (boardChan && rest && guildId) {
+      const oldPingId = await getSetting(db, "board_ping_message_id");
+      if (oldPingId) {
+        try { await rest("DELETE", `/channels/${boardChan}/messages/${oldPingId}`); } catch { }
+      }
+      const roleIds = [];
+      try {
+        const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
+        if (Array.isArray(guildRoles)) {
+          for (const r of guildRoles) {
+            const rn = String(r.name ?? "").trim().toLowerCase();
+            if (rn === "driver" || rn === "chief driver") roleIds.push(String(r.id));
+          }
+        }
+      } catch { }
+      const mention = roleIds.length ? `${roleIds.map((id) => `<@&${id}>`).join(" ")} ` : "";
+      const qtyNote = miktar ? ` (Hedef: ${miktar} koli)` : "";
+      try {
+        const pingMsg = await rest("POST", `/channels/${boardChan}/messages`, {
+          content: `${mention}🚚 **${comp.name}** için yeni aktif sipariş açıldı!${qtyNote}`,
+          allowed_mentions: { roles: roleIds },
+        });
+        if (pingMsg?.id) {
+          await db.prepare("UPDATE orders SET summary_message_id=? WHERE id=?").bind(String(pingMsg.id), orderId).run();
+          await setSetting(db, curNow, "board_ping_message_id", String(pingMsg.id));
+        }
+      } catch { }
+    }
+
+    await refreshLiveBoard(db, rest, curNow, true);
+
+    if (opts.notifyPartnerOpened && rest) {
+      const shipChan = await getSetting(db, "shipment_log_channel_id");
+      if (shipChan) {
+        try {
+          await rest("POST", `/channels/${shipChan}/messages`, {
+            content: `📢 **${comp.name}** kendi kanalından yeni aktif sipariş başlattı (<@${actorId}>).`,
+            allowed_mentions: { parse: [] },
+          });
+        } catch { }
+      }
+    }
+    await audit(db, curNow, actorId, "order_open", `order:${orderId}`, { company: comp.name, miktar });
+  })();
+
+  if (waitUntil) waitUntil(bg);
+  else await bg;
+
+  return { ok: true, orderId, message: `**${comp.name}** için aktif sipariş başlatıldı ve Canlı Panoya eklendi ✅` };
+}
+
+async function closeCompanyOrder(db, rest, order, actorId, curNow, waitUntil = null) {
+  await db.prepare("UPDATE orders SET status='completed', completed_at=? WHERE id=?").bind(curNow.toISOString(), order.id).run();
+  const bg = (async () => {
+    await deleteOrderPing(db, rest, order);
+    await refreshLiveBoard(db, rest, curNow);
+    const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(order.company_id).first();
+    if (comp?.discord_channel_id && rest) {
+      try {
+        await rest("POST", `/channels/${comp.discord_channel_id}/messages`, {
+          embeds: [{
+            title: `📦 Sipariş Dönemi Tamamlandı — ${order.company_name_snapshot}`,
+            color: 0x3498db,
+            description: `Bu sipariş kapatıldı. Dönem boyunca toplam **${order.delivered_cartons} koli** teslim edildi.\n*(Haftalık tahsilat hesabı yönetimde kayıt altındadır.)*`,
+            footer: { text: `${fmtTrDateTime(order.started_at)} → ${fmtTrDateTime(curNow.toISOString())}` },
+          }],
+          allowed_mentions: { parse: [] },
+        });
+      } catch { }
+    }
+    await audit(db, curNow, actorId, "order_complete", `order:${order.id}`, { cartons: order.delivered_cartons });
+  })();
+  if (waitUntil) waitUntil(bg);
+  else await bg;
+  return `**${order.company_name_snapshot}** siparişi kapatıldı ve Canlı Panodan kaldırıldı ✅ (${order.delivered_cartons} koli)`;
+}
+
+async function cmdSiparisAc(it, user, ctx) {
+  const { db, env, rest, now, waitUntil } = ctx;
+  const isOp = await isOperatorOrApprover(it, user, ctx);
   const q = String(opt(it, "sirket") ?? "").trim();
   const chanComp = await db.prepare("SELECT * FROM companies WHERE discord_channel_id=? AND status!='archived'").bind(String(it.channel_id ?? "")).first();
 
   let comp = null;
-  if (!approver) {
-    if (!chanComp) return reply("Bu komutu yalnızca kendi iş ortağı kanalının içinden kullanabilirsin.");
+  if (!isOp) {
+    if (!chanComp) return reply("Bu komutu yalnızca kendi iş ortağı kanalının içinden veya yetkili rolden kullanabilirsin.");
     if (q) {
       const picked = /^\d+$/.test(q)
         ? await db.prepare("SELECT * FROM companies WHERE id=? AND status!='archived'").bind(Number(q)).first()
         : await db.prepare("SELECT * FROM companies WHERE status!='archived' AND lower(name)=lower(?)").bind(q).first();
-      if (!picked || picked.id !== chanComp.id) return reply(`Bu kanaldan yalnızca **${chanComp.name}** adına sevkiyat açabilirsin.`);
+      if (!picked || picked.id !== chanComp.id) return reply(`Bu kanaldan yalnızca **${chanComp.name}** adına sipariş açabilirsin.`);
     }
     comp = chanComp;
   } else if (q) {
@@ -158,144 +288,257 @@ async function cmdSevkiyatAc(it, user, ctx) {
   }
   if (!comp) return reply("İş ortağı bulunamadı.");
 
-  const existing = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(comp.id).first();
-  if (existing) return reply(`**${comp.name}** için zaten açık bir sevkiyat bulunuyor.`);
+  const res = await openCompanyOrder(db, env, rest, comp, user.id, {
+    miktar: opt(it, "miktar"),
+    ownerName: isOp ? (String(opt(it, "isletme_sahibi") ?? comp.owner_name ?? "").trim() || null) : undefined,
+    commType: isOp ? opt(it, "komisyon_turu") : undefined,
+    commVal: isOp ? opt(it, "komisyon") : undefined,
+    notifyPartnerOpened: !isOp,
+  }, now(), it.guild_id ?? env.GUILD_ID, waitUntil);
 
-  const miktar = opt(it, "miktar");
-  if (miktar !== undefined && (!Number.isInteger(miktar) || miktar < 1 || miktar > 1_000_000))
-    return reply("Miktar 1 ile 1.000.000 arasında tam sayı olmalı.");
-
-  const ownerName = approver
-    ? (String(opt(it, "isletme_sahibi") ?? comp.owner_name ?? "").trim() || null)
-    : (comp.owner_name ?? null);
-  const commType = approver ? (opt(it, "komisyon_turu") ?? comp.commission_type ?? "percent") : (comp.commission_type ?? "percent");
-  const commVal = approver ? (opt(it, "komisyon") ?? comp.commission_value ?? 0) : (comp.commission_value ?? 0);
-  if (typeof commVal !== "number" || commVal < 0 || commVal > 1_000_000) return reply("Komisyon değeri geçersiz.");
-
-  const curNow = now();
-  const ins = await db.prepare(`
-    INSERT INTO orders (company_id, company_name_snapshot, owner_name_snapshot, commission_type, commission_value, requested_cartons, delivered_cartons, discord_channel_id, status, payment_status, started_at, created_by)
-    VALUES (?,?,?,?,?,?,0,?,'active','pending',?,?)
-  `).bind(comp.id, comp.name, ownerName, commType, commVal, miktar ?? null, comp.discord_channel_id ?? null, curNow.toISOString(), String(user.id)).run();
-  const orderId = ins.meta.last_row_id;
-
-  await refreshLiveBoard(db, rest, curNow);
-
-  const boardChan = await getSetting(db, "board_channel_id");
-  const guildId = it.guild_id ?? env.GUILD_ID;
-  if (boardChan && rest && guildId) {
-    const oldPingId = await getSetting(db, "board_ping_message_id");
-    if (oldPingId) {
-      try { await rest("DELETE", `/channels/${boardChan}/messages/${oldPingId}`); } catch { }
-    }
-    const roleIds = [];
-    try {
-      const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
-      if (Array.isArray(guildRoles)) {
-        for (const r of guildRoles) {
-          const rn = String(r.name ?? "").trim().toLowerCase();
-          if (rn === "driver" || rn === "chief driver") roleIds.push(String(r.id));
-        }
-      }
-    } catch { }
-    const mention = roleIds.length ? `${roleIds.map((id) => `<@&${id}>`).join(" ")} ` : "";
-    const qtyNote = miktar ? ` (Hedef: ${miktar} koli)` : "";
-    try {
-      const pingMsg = await rest("POST", `/channels/${boardChan}/messages`, {
-        content: `${mention}🚚 **${comp.name}** için yeni aktif sevkiyat açıldı!${qtyNote}`,
-        allowed_mentions: { roles: roleIds },
-      });
-      if (pingMsg?.id) {
-        await db.prepare("UPDATE orders SET summary_message_id=? WHERE id=?").bind(String(pingMsg.id), orderId).run();
-        await setSetting(db, curNow, "board_ping_message_id", String(pingMsg.id));
-      }
-    } catch { }
-  }
-
-  await refreshLiveBoard(db, rest, curNow, true);
-
-  if (!approver && rest) {
-    const shipChan = await getSetting(db, "shipment_log_channel_id");
-    if (shipChan) {
-      try {
-        await rest("POST", `/channels/${shipChan}/messages`, {
-          content: `📢 **${comp.name}** kendi kanalından yeni aktif sevkiyat başlattı (<@${user.id}>).`,
-          allowed_mentions: { parse: [] },
-        });
-      } catch { }
-    }
-  }
-
-  await audit(db, curNow, user.id, "order_open", `order:${orderId}`, { company: comp.name, miktar });
-  return reply(`**${comp.name}** için aktif sevkiyat başlatıldı ve Canlı Panoya eklendi ✅`);
+  return reply(res.message);
 }
 
-async function cmdSevkiyatTamamla(it, user, ctx) {
-  const { db, env, rest, now } = ctx;
-  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+async function cmdSiparisKapat(it, user, ctx) {
+  const { db, rest, now, waitUntil } = ctx;
+  if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
 
-  const q = String(opt(it, "sevkiyat") ?? "").trim();
+  const q = String(opt(it, "siparis") ?? "").trim();
   const order = /^\d+$/.test(q)
     ? await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first()
     : await db.prepare("SELECT * FROM orders WHERE status='active' AND lower(company_name_snapshot)=lower(?)").bind(q).first();
-  if (!order) return reply("Aktif sevkiyat bulunamadı.");
+  if (!order) return reply("Aktif sipariş bulunamadı.");
 
-  const curNow = now();
-  await db.prepare("UPDATE orders SET status='completed', completed_at=? WHERE id=?").bind(curNow.toISOString(), order.id).run();
-  await deleteOrderPing(db, rest, order);
-  await refreshLiveBoard(db, rest, curNow);
-
-  const comp = await db.prepare("SELECT * FROM companies WHERE id=?").bind(order.company_id).first();
-  if (comp?.discord_channel_id && rest) {
-    try {
-      await rest("POST", `/channels/${comp.discord_channel_id}/messages`, {
-        embeds: [{
-          title: `📦 Sevkiyat Dönemi Tamamlandı — ${order.company_name_snapshot}`,
-          color: 0x3498db,
-          description: `Bu sevkiyat dönemi kapatıldı. Dönem boyunca toplam **${order.delivered_cartons} koli** teslim edildi.\n*(Haftalık tahsilat hesabı yönetimde kayıt altındadır.)*`,
-          footer: { text: `${fmtTrDateTime(order.started_at)} → ${fmtTrDateTime(curNow.toISOString())}` },
-        }],
-        allowed_mentions: { parse: [] },
-      });
-    } catch { }
-  }
-
-  await audit(db, curNow, user.id, "order_complete", `order:${order.id}`, { cartons: order.delivered_cartons });
-  return reply(`**${order.company_name_snapshot}** sevkiyatı kapatıldı ve Canlı Panodan kaldırıldı ✅ (${order.delivered_cartons} koli • Ödeme hesabı /hesap üzerinde birikmeye devam eder.)`);
+  const msg = await closeCompanyOrder(db, rest, order, user.id, now(), waitUntil);
+  return reply(msg);
 }
 
-async function cmdSevkiyatIptal(it, user, ctx) {
-  const { db, env, rest, now } = ctx;
-  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
-  const q = String(opt(it, "sevkiyat") ?? "").trim();
+async function cmdSiparisIptal(it, user, ctx) {
+  const { db, rest, now, waitUntil } = ctx;
+  if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
+  const q = String(opt(it, "siparis") ?? "").trim();
   const order = /^\d+$/.test(q)
     ? await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first()
     : await db.prepare("SELECT * FROM orders WHERE status='active' AND lower(company_name_snapshot)=lower(?)").bind(q).first();
-  if (!order) return reply("Aktif sevkiyat bulunamadı.");
+  if (!order) return reply("Aktif sipariş bulunamadı.");
 
   const curNow = now();
   await db.prepare("UPDATE orders SET status='canceled', completed_at=? WHERE id=?").bind(curNow.toISOString(), order.id).run();
-  await deleteOrderPing(db, rest, order);
-  await refreshLiveBoard(db, rest, curNow);
-  await audit(db, curNow, user.id, "order_cancel", `order:${order.id}`, null);
-  return reply(`**${order.company_name_snapshot}** aktif sevkiyatı iptal edildi ve Canlı Panodan kaldırıldı ✅`);
+  const bg = (async () => {
+    await deleteOrderPing(db, rest, order);
+    await refreshLiveBoard(db, rest, curNow);
+    await audit(db, curNow, user.id, "order_cancel", `order:${order.id}`, null);
+  })();
+  if (waitUntil) waitUntil(bg);
+  else await bg;
+  return reply(`**${order.company_name_snapshot}** aktif siparişi iptal edildi ve Canlı Panodan kaldırıldı ✅`);
 }
 
-async function cmdSevkiyatlar(it, user, ctx) {
-  const { db, env } = ctx;
-  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+async function cmdSiparisler(it, user, ctx) {
+  const { db } = ctx;
+  if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
   const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY id DESC").all()).results;
   const activeText = active.length
     ? active.map((o) => `🟢 **${o.company_name_snapshot}** — ${o.delivered_cartons}/${o.requested_cartons ?? "?"} koli`).join("\n")
-    : "Açık sevkiyat yok.";
+    : "Açık sipariş yok.";
   return replyEmbed({
-    title: `Aktif Sevkiyatlar (${active.length})`,
+    title: `Aktif Siparişler (${active.length})`,
     description: activeText,
     color: 0x2ecc71,
     footer: { text: "Tahsilat bekleyen tutarlar için /hesap komutunu kullan." },
   });
 }
 
+// ---------------------------------------------------------------- Firma Kanalı Buton Paneli
+function partnerPanelPayload(comp) {
+  return {
+    embeds: [{
+      title: `🏢 ${comp.name} — Sipariş Kontrol Paneli`,
+      description: "Aşağıdaki butonları kullanarak doğrudan sipariş başlatabilir, açık sipariş durumunu kontrol edebilir veya siparişinizi kapatabilirsiniz.",
+      color: 0xe5b84b,
+      footer: { text: "The Velvet Logistics • İş Ortağı Kontrol Paneli" },
+    }],
+    components: [{
+      type: 1,
+      components: [
+        { type: 2, style: 3, label: "🚚 Sipariş Başlat", custom_id: `partner:open:${comp.id}` },
+        { type: 2, style: 1, label: "📊 Sipariş Durumu", custom_id: `partner:status:${comp.id}` },
+        { type: 2, style: 4, label: "⏹ Siparişi Kapat", custom_id: `partner:close:${comp.id}` },
+      ],
+    }],
+    allowed_mentions: { parse: [] },
+  };
+}
+
+async function installPartnerPanel(db, rest, guildId, comp, curNow) {
+  if (!comp?.discord_channel_id || !rest) return false;
+  const chId = String(comp.discord_channel_id);
+  const oldMsgId = await getSetting(db, `partner_panel_msg:${comp.id}`);
+  if (oldMsgId) {
+    try { await rest("DELETE", `/channels/${chId}/messages/${oldMsgId}`); } catch { }
+  }
+  const posted = await rest("POST", `/channels/${chId}/messages`, partnerPanelPayload(comp));
+  if (!posted?.id) return false;
+  await setSetting(db, curNow, `partner_panel_msg:${comp.id}`, String(posted.id));
+  try { await rest("PUT", `/channels/${chId}/pins/${posted.id}`); } catch { }
+  if (guildId) {
+    const jumpUrl = `https://discord.com/channels/${guildId}/${chId}/${posted.id}`;
+    try {
+      await rest("PATCH", `/channels/${chId}`, {
+        topic: `🚚 Sipariş oluşturmak ve sipariş durumunu kontrol etmek için tıkla: ${jumpUrl}`.slice(0, 1024),
+      });
+    } catch { }
+  }
+  return true;
+}
+
+async function cmdSiparisPaneli(it, user, ctx) {
+  const { db, env, rest, now, waitUntil } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
+  const q = String(opt(it, "sirket") ?? "").trim();
+  const guildId = it.guild_id ?? env.GUILD_ID;
+  const curNow = now();
+
+  if (q) {
+    const comp = /^\d+$/.test(q)
+      ? await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(q)).first()
+      : await db.prepare("SELECT * FROM companies WHERE status='active' AND lower(name)=lower(?)").bind(q).first();
+    if (!comp || !comp.discord_channel_id) return reply("Aktif firma veya bağlı kanalı bulunamadı.");
+    const runOne = installPartnerPanel(db, rest, guildId, comp, curNow).catch(() => {});
+    if (waitUntil) waitUntil(runOne);
+    else await runOne;
+    return reply(`**${comp.name}** (<#${comp.discord_channel_id}>) kanalına sipariş paneli kuruldu ve kanal başlığına bağlantı eklendi ✅`);
+  }
+
+  const all = (await db.prepare("SELECT * FROM companies WHERE status='active' AND discord_channel_id IS NOT NULL ORDER BY name ASC").all()).results;
+  const pending = [];
+  for (const c of all) {
+    const has = await getSetting(db, `partner_panel_msg:${c.id}`);
+    if (!has) pending.push(c);
+  }
+  const batch = pending.slice(0, 12);
+  if (!batch.length) return reply("Tüm aktif firma kanallarında sipariş paneli zaten kurulu ✅ (Tek birini yenilemek için `sirket:` seçebilirsin.)");
+
+  const runBatch = (async () => {
+    for (const c of batch) {
+      try { await installPartnerPanel(db, rest, guildId, c, curNow); } catch { }
+    }
+  })();
+  if (waitUntil) waitUntil(runBatch);
+  else await runBatch;
+
+  const rem = pending.length - batch.length;
+  return reply(rem > 0
+    ? `${batch.length} firmanın kanalına sipariş paneli kuruluyor ✅ (Kalan ${rem} firma için \`/siparis-paneli\` komutunu tekrar çalıştır.)`
+    : `Kalan tüm ${batch.length} firmanın kanalına sipariş paneli kuruluyor ✅`);
+}
+
+export async function handlePartnerButton(it, user, ctx, action, id) {
+  const { db, env, rest, now, waitUntil } = ctx;
+  const comp = await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(id) || 0).first();
+  if (!comp) return reply("Bu firma artık aktif değil.");
+
+  const isOp = await isOperatorOrApprover(it, user, ctx);
+  if (!isOp && String(it.channel_id ?? "") !== String(comp.discord_channel_id ?? "")) {
+    return reply("Bu buton yalnızca ilgili firmanın kendi kanalında kullanılabilir.");
+  }
+
+  if (action === "status") {
+    const active = await db.prepare("SELECT * FROM orders WHERE company_id=? AND status='active' ORDER BY id DESC LIMIT 1").bind(comp.id).first();
+    const unpaid = await db.prepare(`
+      SELECT COUNT(*) AS cnt, COALESCE(SUM(delivered_cartons), 0) AS cartons
+      FROM dispatches
+      WHERE company_id=? AND dispatch_type='partner' AND status='completed' AND verification='approved' AND payment_status='unpaid'
+    `).bind(comp.id).first();
+
+    const activeLine = active
+      ? `🟢 **Açık Sipariş Var:** ${active.requested_cartons ? `${active.delivered_cartons} / ${active.requested_cartons} koli (Temsili)` : `${active.delivered_cartons} koli teslim edildi`}\nBaşlangıç: ${fmtTrDateTime(active.started_at)}`
+      : "⚪ Şu an Canlı Panoda açık sipariş yok.";
+
+    return {
+      type: 4,
+      data: {
+        embeds: [{
+          title: `📊 ${comp.name} — Sipariş Durumu`,
+          color: active ? 0x2ecc71 : 0x64748b,
+          fields: [
+            { name: "Aktif Sipariş", value: activeLine },
+            { name: "Ödenmemiş Dönem Toplamı", value: `**${unpaid?.cartons ?? 0} koli** (${unpaid?.cnt ?? 0} tur)` },
+          ],
+        }],
+        flags: 64,
+        allowed_mentions: { parse: [] },
+      },
+    };
+  }
+
+  if (action === "open") {
+    const existing = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(comp.id).first();
+    if (existing) return reply(`**${comp.name}** için zaten Canlı Panoda açık sipariş bulunuyor.`);
+    return {
+      type: 9,
+      data: {
+        custom_id: `partner_open:${comp.id}`,
+        title: `${comp.name} — Sipariş Başlat`,
+        components: [{
+          type: 1,
+          components: [{
+            type: 4,
+            custom_id: "miktar",
+            label: "Tahmini Koli Miktarı (İsteğe Bağlı)",
+            style: 1,
+            required: false,
+            placeholder: "Belli değilse boş bırakabilirsiniz (örn: 1500)",
+          }],
+        }],
+      },
+    };
+  }
+
+  if (action === "close") {
+    const order = await db.prepare("SELECT * FROM orders WHERE company_id=? AND status='active' ORDER BY id DESC LIMIT 1").bind(comp.id).first();
+    if (!order) return reply("Şu an kapatılacak açık bir sipariş yok.");
+    const msg = await closeCompanyOrder(db, rest, order, user.id, now(), waitUntil);
+    return reply(msg);
+  }
+
+  return reply("Bilinmeyen işlem.");
+}
+
+export async function handlePartnerModal(it, user, ctx) {
+  const { db, env, rest, now, waitUntil } = ctx;
+  const [, id] = String(it.data?.custom_id ?? "").split(":");
+  const comp = await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(id) || 0).first();
+  if (!comp) return reply("Firma bulunamadı.");
+
+  const isOp = await isOperatorOrApprover(it, user, ctx);
+  if (!isOp && String(it.channel_id ?? "") !== String(comp.discord_channel_id ?? "")) {
+    return reply("Bu işlem yalnızca ilgili firmanın kanalında yapılabilir.");
+  }
+
+  let rawQty = "";
+  for (const row of it.data?.components ?? []) {
+    for (const c of row.components ?? []) {
+      if (c.custom_id === "miktar") rawQty = String(c.value ?? "").trim();
+    }
+  }
+
+  let miktar = undefined;
+  if (rawQty !== "") {
+    const n = Number(rawQty);
+    if (!Number.isInteger(n) || n < 1 || n > 1_000_000) return reply("Miktar boş bırakılabilir veya 1 ile 1.000.000 arasında tam sayı olmalı.");
+    miktar = n;
+  }
+
+  const res = await openCompanyOrder(db, env, rest, comp, user.id, {
+    miktar,
+    notifyPartnerOpened: !isOp,
+  }, now(), it.guild_id ?? env.GUILD_ID, waitUntil);
+
+  return reply(res.message);
+}
+
+// ---------------------------------------------------------------- Haftalık Tahsilat Defteri (/hesap & /hesap-kapat)
 function buildLedgerEmbed(comp, rows, paidBy = null, paidAt = null) {
   const cartons = rows.reduce((s, r) => s + (r.delivered_cartons ?? 0), 0);
   const { baseTotal, totalFee, commLabel } = calcOrderFinancials(cartons, comp.commission_type, comp.commission_value);
@@ -465,13 +708,14 @@ async function cmdPanoYenile(it, user, ctx) {
 
 export async function handleOrderCommand(it, user, ctx) {
   switch (it.data?.name) {
-    case "sevkiyat-ac": return cmdSevkiyatAc(it, user, ctx);
-    case "sevkiyat-tamamla": return cmdSevkiyatTamamla(it, user, ctx);
-    case "sevkiyat-iptal": return cmdSevkiyatIptal(it, user, ctx);
-    case "sevkiyatlar": return cmdSevkiyatlar(it, user, ctx);
+    case "siparis-ac": return cmdSiparisAc(it, user, ctx);
+    case "siparis-kapat": return cmdSiparisKapat(it, user, ctx);
+    case "siparis-iptal": return cmdSiparisIptal(it, user, ctx);
+    case "siparisler": return cmdSiparisler(it, user, ctx);
     case "hesap": return cmdHesap(it, user, ctx);
     case "hesap-kapat": return cmdHesapKapat(it, user, ctx);
     case "pano-yenile": return cmdPanoYenile(it, user, ctx);
+    case "siparis-paneli": return cmdSiparisPaneli(it, user, ctx);
     default: return null;
   }
 }
