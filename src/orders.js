@@ -445,10 +445,13 @@ export async function handlePartnerButton(it, user, ctx, action, id) {
   if (action === "status") {
     const active = await db.prepare("SELECT * FROM orders WHERE company_id=? AND status='active' ORDER BY id DESC LIMIT 1").bind(comp.id).first();
     const unpaid = await db.prepare(`
-      SELECT COUNT(*) AS cnt, COALESCE(SUM(delivered_cartons), 0) AS cartons
+      SELECT COALESCE(SUM(delivered_cartons), 0) AS cartons
       FROM dispatches
       WHERE company_id=? AND dispatch_type='partner' AND status='completed' AND verification='approved' AND payment_status='unpaid'
     `).bind(comp.id).first();
+
+    const unpaidCartons = unpaid?.cartons ?? 0;
+    const { totalFee, commLabel } = calcOrderFinancials(unpaidCartons, comp.commission_type, comp.commission_value);
 
     const activeLine = active
       ? `🟢 **Açık Sipariş Var:** ${active.requested_cartons ? `${active.delivered_cartons} / ${active.requested_cartons} koli (Temsili)` : `${active.delivered_cartons} koli teslim edildi`}\nBaşlangıç: ${fmtTrDateTime(active.started_at)}`
@@ -462,7 +465,7 @@ export async function handlePartnerButton(it, user, ctx, action, id) {
           color: active ? 0x2ecc71 : 0x64748b,
           fields: [
             { name: "Aktif Sipariş", value: activeLine },
-            { name: "Ödenmemiş Dönem Toplamı", value: `**${unpaid?.cartons ?? 0} koli** (${unpaid?.cnt ?? 0} tur)` },
+            { name: "Ödenmemiş Dönem Toplamı", value: `**${unpaidCartons} koli** • Ödenecek Komisyon: **$${totalFee.toLocaleString("en-US")}** *(${commLabel})*` },
           ],
         }],
         flags: 64,
