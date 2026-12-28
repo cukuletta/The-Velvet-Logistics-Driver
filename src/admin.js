@@ -448,7 +448,7 @@ async function cmdSoforArsivle(it, user, ctx) {
 }
 
 async function cmdSoforAktiflestir(it, user, ctx) {
-  const { db, env, now } = ctx;
+  const { db, env, rest, now } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
   const found = await findMember(db, opt(it, "sofor"), true);
   if (found.error) return reply(found.error);
@@ -456,7 +456,30 @@ async function cmdSoforAktiflestir(it, user, ctx) {
   const newStatus = m.discord_id ? "active" : "roster";
   await db.prepare("UPDATE members SET status=?, archived_at=NULL, archive_reason=NULL WHERE id=?").bind(newStatus, m.id).run();
   await audit(db, now(), user.id, "member_unarchive", `member:${m.id}`, { status: newStatus });
-  return reply(`**${m.full_name}** tekrar kadroya alındı ✅`);
+
+  let roleNote = "";
+  const guildId = it.guild_id ?? env.GUILD_ID;
+  if (m.discord_id && guildId && rest) {
+    try {
+      const rank = m.rank_id ? await db.prepare("SELECT name FROM ranks WHERE id=?").bind(m.rank_id).first() : null;
+      const targetNames = [rank?.name?.trim().toLowerCase(), "driver"].filter(Boolean);
+      const guildRoles = await rest("GET", `/guilds/${guildId}/roles`);
+      if (Array.isArray(guildRoles)) {
+        let role = null;
+        for (const tn of targetNames) {
+          role = guildRoles.find((r) => String(r.name ?? "").trim().toLowerCase() === tn);
+          if (role) break;
+        }
+        if (role) {
+          await rest("PUT", `/guilds/${guildId}/members/${m.discord_id}/roles/${role.id}`);
+          roleNote = ` Discord'da **${role.name}** rolü verildi.`;
+        }
+      }
+    } catch {
+      roleNote = " (Not: Discord rolü verilemedi — kişi sunucuda olmayabilir veya bot rolü aşağıda.)";
+    }
+  }
+  return reply(`**${m.full_name}** tekrar kadroya alındı ✅${roleNote}`);
 }
 
 async function cmdCihazIptal(it, user, ctx) {
