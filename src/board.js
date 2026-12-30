@@ -84,13 +84,7 @@ export async function handleBoardButton(it, user, ctx, action) {
   const curNow = now();
 
   if (action === "help") {
-    return reply(
-      "**Velvet Logistics — Nasıl Çalışır?**\n\n" +
-      "**Otomatik ELD programı:** `#velvet-eld` kanalından programı indir ve giriş yap, sürüşe çıkarken aracını ve firmayı seçip **Turu Başlat**'a bas, iş sonu **Turu Bitir**' bas ve çıkan tabloyu Evet ile onayla.\n" +
-      "**Discord üzerinden log:** Bu kanaldaki **Teslimat Bildir** butonuna bas → aracını ve firmayı seç → koli ve saatleri yaz. Otomatik şekilde göndermek istersen programı kullanabilirsin.\n" +
-      "**Sipariş Takibi:** Hangi firmada açık sipariş olduğunu hemen üstteki **Canlı Pano**'da görürsün. Sipariş gözükmüyorsa, oyun içindeki listeyi kontrol et."\n" +
-      "**Bilgilendirme:** Sunucu yönetimi avantaj sağlayan 3. parti uygulamalara karşıdır, Velvet ELD uygulaması **chatlog parser** olarak trucker sistemine ait sistemsel mesajları okur ve başlangıç+bitiş saatiniz ile koli sayınızı hesaplar. İndirme zorunluluğunuz yoktur, tercihinize bağlıdır. Açık kaynaktır, virüs içermez. Dilerseniz Virustotal atabilirsiniz."
-    );
+    return reply("**Velvet Logistics — Nasıl Çalışır?**\n\n1) **ELD Programı:** #velvet-eld kanalından indirip kur, sürüşte Turu Başlat / Bitir yap.\n2) **Programsız Bildirim:** Teslimat Bildir butonuna bas, aracını ve firmayı seç, koli ve saatleri yaz.\n3) **Sipariş Takibi:** Açık siparişleri Canlı Pano'dan görürsün; yoksa oyun içi kontrol et.");
   }
 
   const found = await findOrAutoRegisterDriver(it, user, ctx);
