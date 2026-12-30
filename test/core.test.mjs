@@ -190,7 +190,7 @@ test("uzun raporlarda .txt eki, CSV BOM ve cihaz iptali", async () => {
   const deps = { db: c.db, rest: c.rest, now: () => NOW };
 
   // 45 teslimat ekleyerek /rapor'un 5400 karakteri aşıp .txt eki ürettiğini doğrula
-  for (let i = 1; i <= 45; i++) {
+  for (let i = 1; i <= 85; i++) {
     await route(new Request("https://x.dev/api/v1/dispatches", {
       method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({
@@ -204,12 +204,12 @@ test("uzun raporlarda .txt eki, CSV BOM ve cihaz iptali", async () => {
   const rep = await handleInteraction(cmd("rapor", [{ name: "donem", value: "aylik" }], user(OWNER, "o")), c.ctx);
   assert.ok(rep instanceof FormData);
   const txt = await rep.get("files[0]").text();
-  assert.match(txt, /İşletme Uzun Adı Numara 45/);
+  assert.match(txt, /İşletme Uzun Adı Numara 85/);
 
   const statsRes = await route(new Request("https://x.dev/api/v1/device/stats", { headers: { authorization: `Bearer ${token}` } }), c.env, deps);
   const stats = await statsRes.json();
-  assert.equal(stats.week.tours, 45);
-  assert.equal(stats.week.cartons, 45 * 15);
+  assert.equal(stats.week.tours, 85);
+  assert.equal(stats.week.cartons, 85 * 15);
 
   const csvResp = await handleInteraction(cmd("rapor-indir", [{ name: "donem", value: "haftalik" }], user(OWNER, "o")), c.ctx);
   assert.ok(csvResp instanceof FormData);
