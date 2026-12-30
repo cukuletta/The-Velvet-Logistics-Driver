@@ -152,23 +152,49 @@ function smartOutputResponse({ title, color, footer, blocks, plainText, summaryF
   if (!blocks.length) {
     return replyEmbed({ title, description: emptyText, color, ...(footer ? { footer: { text: footer } } : {}) });
   }
+
+  const splitText = (text, limit) => {
+    const parts = [];
+    let remaining = text;
+    while (remaining.length > limit) {
+      const lineBreak = remaining.lastIndexOf("\n", limit);
+      const cut = lineBreak > 0 ? lineBreak : limit;
+      parts.push(remaining.slice(0, cut));
+      remaining = remaining.slice(cut).replace(/^\n/, "");
+    }
+    if (remaining) parts.push(remaining);
+    return parts;
+  };
+
   const chunks = [];
   let cur = "";
   for (const b of blocks) {
     const next = cur ? `${cur}${sep}${b}` : b;
-    if (next.length > 3800) {
-      if (cur) chunks.push(cur);
-      cur = b.slice(0, 3800);
-    } else {
+    if (next.length <= 3800) {
       cur = next;
+    } else {
+      if (cur) chunks.push(cur);
+      cur = "";
+      const parts = splitText(b, 3800);
+      for (const part of parts) {
+        if (chunks.length === 0 || chunks[chunks.length - 1].length + sep.length + part.length > 3800) {
+          chunks.push(part);
+        } else {
+          chunks[chunks.length - 1] = `${chunks[chunks.length - 1]}${sep}${part}`;
+        }
+      }
     }
   }
   if (cur) chunks.push(cur);
 
+  const fileBody = `${title}\n${"=".repeat(44)}\n\n${plainText ?? blocks.join(sep).replace(/\*\*/g, "")}`;
+  const exceedsReportLimit = fileBody.length > 5400;
+  const exceedsEmbedLimit = chunks.some((chunk) => chunk.length > 4096);
+
   if (chunks.length === 1) {
     return replyEmbed({ title, description: chunks[0], color, ...(footer ? { footer: { text: footer } } : {}) });
   }
-  if (chunks.length === 2 && (title.length * 2 + chunks[0].length + chunks[1].length) <= 5400) {
+  if (!exceedsReportLimit && !exceedsEmbedLimit && chunks.length === 2) {
     return {
       type: 4,
       data: {
@@ -182,7 +208,6 @@ function smartOutputResponse({ title, color, footer, blocks, plainText, summaryF
     };
   }
 
-  const fileBody = `${title}\n${"=".repeat(44)}\n\n${plainText ?? blocks.join(sep).replace(/\*\*/g, "")}`;
   const summaryDesc = `${(summaryFallback ?? chunks[0]).slice(0, 3200)}\n\n📎 **Çıktı uzun olduğu için eksiksiz tam rapor ekteki \`${filename}\` dosyasındadır!**`;
   const fd = new FormData();
   fd.append("payload_json", JSON.stringify({

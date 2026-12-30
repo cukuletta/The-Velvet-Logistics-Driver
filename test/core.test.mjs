@@ -189,7 +189,7 @@ test("uzun raporlarda .txt eki, CSV BOM ve cihaz iptali", async () => {
   await handleInteraction(cmd("sirket-ekle", [{ name: "ad", value: "Torque Garage" }, { name: "kanal", value: "CH_TG" }], user(OWNER, "o")), c.ctx);
   const deps = { db: c.db, rest: c.rest, now: () => NOW };
 
-  // 45 teslimat ekleyerek /rapor'un 5400 karakteri aşıp .txt eki ürettiğini doğrula
+  // 85 teslimat ekleyerek /rapor'un 5400 karakteri aşıp .txt eki ürettiğini doğrula
   for (let i = 1; i <= 85; i++) {
     await route(new Request("https://x.dev/api/v1/dispatches", {
       method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
