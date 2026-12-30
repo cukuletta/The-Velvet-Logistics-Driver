@@ -1,4 +1,4 @@
-// Yönetim komutları: yetki (sahip + max 3 yönetici), kadro, rütbe, araç ve iş ortağı yönetimi.
+// Yönetim komutları: yetki (sahip + max 3 yönetici), kadro, rütbe, 99 firma ve taşmasız listeler.
 const MAX_MANAGERS = 3;
 
 export const ADMIN_COMMANDS = [
@@ -18,7 +18,6 @@ export const ADMIN_COMMANDS = [
       { type: 6, name: "kullanici", description: "Discord kullanıcısı (varsa seç)", required: false },
       { type: 3, name: "kullanici_adi", description: "Discord kullanıcı adı (kullanıcı seçilmediyse)", required: false },
       { type: 3, name: "rutbe", description: "Başlangıç rütbesi (varsayılan: Driver)", required: false, autocomplete: true },
-      { type: 4, name: "sayac", description: "Teslimat sayacı (isteğe bağlı)", required: false },
     ],
   },
   {
@@ -28,7 +27,6 @@ export const ADMIN_COMMANDS = [
       { type: 3, name: "yeni_ad", description: "Yeni ad soyad", required: false },
       { type: 6, name: "kullanici", description: "Yeni Discord kullanıcısı", required: false },
       { type: 3, name: "kullanici_adi", description: "Yeni Discord kullanıcı adı", required: false },
-      { type: 4, name: "sayac", description: "Başlangıç teslimat sayacı", required: false },
     ],
   },
   {
@@ -75,21 +73,20 @@ export const ADMIN_COMMANDS = [
     name: "rutbe-sil", type: 1, description: "(Yönetim) Kullanılmayan rütbeyi sil",
     options: [{ type: 3, name: "rutbe", description: "Silinecek rütbe", required: true, autocomplete: true }],
   },
-  { name: "araclar", type: 1, description: "Şirket araçlarını, kapasitelerini ve seviye şartlarını göster" },
+  { name: "araclar", type: 1, description: "Şirket araçlarını ve maksimum kapasitelerini göster" },
   {
-    name: "arac-ekle", type: 1, description: "(Sahip) Sisteme yeni araç ekle",
+    name: "arac-ekle", type: 1, description: "(Yönetim) Sisteme yeni araç ekle",
     options: [
       { type: 3, name: "ad", description: "Araç adı (örn: Packer)", required: true },
       { type: 4, name: "kapasite", description: "Maksimum kasa/koli kapasitesi", required: true },
-      { type: 4, name: "gerekli_teslimat", description: "Gereken min. teslimat sayısı (varsayılan 0)", required: false },
     ],
   },
   {
-    name: "arac-kaldir", type: 1, description: "(Sahip) Aracı kullanımdan kaldır (geçmiş silinmez)",
+    name: "arac-kaldir", type: 1, description: "(Yönetim) Aracı kullanımdan kaldır (geçmiş silinmez)",
     options: [{ type: 3, name: "arac", description: "Kaldırılacak araç", required: true, autocomplete: true }],
   },
   {
-    name: "sirket-ekle", type: 1, description: "(Sahip) İş ortağı firma, kanal ve sözleşme komisyonunu tanımla",
+    name: "sirket-ekle", type: 1, description: "(Yönetim) İş ortağı firma, kanal ve sözleşme komisyonunu tanımla",
     options: [
       { type: 3, name: "ad", description: "Örn: Torque Garage", required: true },
       { type: 7, name: "kanal", description: "İş ortağı kalıcı metin kanalı", required: true, channel_types: [0] },
@@ -104,7 +101,7 @@ export const ADMIN_COMMANDS = [
     ],
   },
   {
-    name: "sirket-duzenle", type: 1, description: "(Sahip) İş ortağının yetkili, komisyon veya kanal bilgilerini güncelle",
+    name: "sirket-duzenle", type: 1, description: "(Yönetim) İş ortağının yetkili, komisyon veya kanal bilgilerini güncelle",
     options: [
       { type: 3, name: "sirket", description: "İş ortağı seç", required: true, autocomplete: true },
       { type: 3, name: "yeni_ad", description: "Yeni firma adı", required: false },
@@ -120,16 +117,16 @@ export const ADMIN_COMMANDS = [
     ],
   },
   {
-    name: "sirket-arsivle", type: 1, description: "(Sahip) İş ortağını arşivle (uygulama listesinden kaldırır)",
+    name: "sirket-arsivle", type: 1, description: "(Yönetim) İş ortağını arşivle (uygulama listesinden kaldırır)",
     options: [{ type: 3, name: "sirket", description: "Arşivlenecek iş ortağı", required: true, autocomplete: true }],
   },
   {
-    name: "sirket-aktiflestir", type: 1, description: "(Sahip) Arşivlenmiş iş ortağını tekrar aktifleştir",
+    name: "sirket-aktiflestir", type: 1, description: "(Yönetim) Arşivlenmiş iş ortağını tekrar aktifleştir",
     options: [{ type: 3, name: "sirket", description: "Aktifleştirilecek iş ortağı", required: true, autocomplete: true }],
   },
   { name: "sirketler", type: 1, description: "Kayıtlı iş ortaklarını, kanallarını ve komisyonlarını listele" },
   {
-    name: "kategori-ayarla", type: 1, description: "(Sahip) Aktif / Tamamlanmış Sevkiyatlar kategorisini tanımla",
+    name: "kategori-ayarla", type: 1, description: "(Sahip) Eski kategori ayarı",
     options: [
       {
         type: 3, name: "amac", description: "Kategori amacı", required: true,
@@ -147,6 +144,7 @@ const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
 const replyEmbed = (embed, ephemeral = false) => ({ type: 4, data: { embeds: [embed], flags: ephemeral ? 64 : 0, allowed_mentions: { parse: [] } } });
 const opt = (it, name) => it.data?.options?.find((o) => o.name === name)?.value;
 const normUsername = (s) => String(s ?? "").trim().replace(/^@/, "").toLowerCase();
+const foldSearch = (s) => String(s ?? "").trim().toLocaleLowerCase("tr").replace(/ı/g, "i");
 const isOwner = (env, id) => String(id) === String(env.OWNER_DISCORD_ID);
 
 async function isApprover(db, env, id) {
@@ -164,6 +162,58 @@ async function setSetting(db, now, key, value) {
     .bind(key, value, now.toISOString()).run();
 }
 
+function smartListResponse({ title, color, footer, lines, plainLines, emptyText, filename }) {
+  if (!lines.length) {
+    return replyEmbed({ title, description: emptyText, color, ...(footer ? { footer: { text: footer } } : {}) });
+  }
+  const chunks = [];
+  let cur = "";
+  for (const l of lines) {
+    if ((cur ? `${cur}\n${l}` : l).length > 3800) {
+      chunks.push(cur);
+      cur = l;
+    } else {
+      cur = cur ? `${cur}\n${l}` : l;
+    }
+  }
+  if (cur) chunks.push(cur);
+
+  if (chunks.length === 1) {
+    return replyEmbed({ title, description: chunks[0], color, ...(footer ? { footer: { text: footer } } : {}) });
+  }
+  if (chunks.length === 2 && (title.length * 2 + chunks[0].length + chunks[1].length) <= 5400) {
+    return {
+      type: 4,
+      data: {
+        embeds: [
+          { title: `${title} (1/2)`, description: chunks[0], color },
+          { title: `${title} (2/2)`, description: chunks[1], color, ...(footer ? { footer: { text: footer } } : {}) },
+        ],
+        flags: 0,
+        allowed_mentions: { parse: [] },
+      },
+    };
+  }
+  const fullText = `${title}\n${"=".repeat(40)}\n\n${(plainLines ?? lines).join("\n")}`;
+  const fd = new FormData();
+  fd.append("payload_json", JSON.stringify({
+    type: 4,
+    data: {
+      embeds: [{
+        title,
+        description: `${chunks[0].slice(0, 1800)}\n\n📎 **Liste uzun olduğu için tamamı ekteki \`${filename}\` dosyasında!**`,
+        color,
+        ...(footer ? { footer: { text: footer } } : {}),
+      }],
+      attachments: [{ id: 0, filename }],
+      flags: 0,
+      allowed_mentions: { parse: [] },
+    },
+  }));
+  fd.append("files[0]", new Blob([fullText], { type: "text/plain; charset=utf-8" }), filename);
+  return fd;
+}
+
 function validateFullName(raw) {
   const name = String(raw ?? "").trim().replace(/\s+/g, " ");
   if (name.length < 3 || name.length > 60 || !/^[\p{L}][\p{L} .'-]*$/u.test(name))
@@ -176,8 +226,6 @@ function slugCode(name) {
   const tr = { ç: "c", ğ: "g", ı: "i", İ: "i", ö: "o", ş: "s", ü: "u", Ç: "c", Ğ: "g", Ö: "o", Ş: "s", Ü: "u" };
   return String(name ?? "").replace(/[çğıİöşüÇĞÖŞÜ]/g, (c) => tr[c] ?? c).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
 }
-
-const foldSearch = (s) => String(s ?? "").trim().toLocaleLowerCase("tr").replace(/ı/g, "i");
 
 async function findMember(db, input, includeArchived = false) {
   let q = String(input ?? "").trim();
@@ -216,7 +264,9 @@ async function findRank(db, input) {
   const q = String(input ?? "").trim();
   if (!q) return null;
   if (/^\d+$/.test(q)) return db.prepare("SELECT * FROM ranks WHERE id=? AND archived=0").bind(Number(q)).first();
-  return db.prepare("SELECT * FROM ranks WHERE lower(name)=lower(?) AND archived=0").bind(q).first();
+  const qFold = foldSearch(q);
+  const rows = (await db.prepare("SELECT * FROM ranks WHERE archived=0").all()).results;
+  return rows.find((r) => foldSearch(r.name) === qFold) ?? null;
 }
 
 async function findCompany(db, input, archivedOnly = false) {
@@ -224,7 +274,10 @@ async function findCompany(db, input, archivedOnly = false) {
   if (!q) return null;
   const cond = archivedOnly ? "status='archived'" : "status!='archived'";
   if (/^\d+$/.test(q)) return db.prepare(`SELECT * FROM companies WHERE id=? AND ${cond}`).bind(Number(q)).first();
-  return db.prepare(`SELECT * FROM companies WHERE ${cond} AND (lower(name)=lower(?) OR code=?)`).bind(q, slugCode(q)).first();
+  const qFold = foldSearch(q);
+  const qSlug = slugCode(q);
+  const rows = (await db.prepare(`SELECT * FROM companies WHERE ${cond}`).all()).results;
+  return rows.find((c) => foldSearch(c.name) === qFold || c.code === qSlug) ?? null;
 }
 
 // ---------------------------------------------------------------- Autocomplete
@@ -233,11 +286,10 @@ export async function handleAutocomplete(it, ctx) {
   const cmdName = it.data?.name;
   const focused = it.data?.options?.find((o) => o.focused);
   if (!focused) return { type: 8, data: { choices: [] } };
-  const q = String(focused.value ?? "").trim().toLowerCase();
+  const qFold = foldSearch(focused.value ?? "");
 
   if (focused.name === "sofor") {
     const cond = cmdName === "sofor-aktiflestir" ? "status='archived'" : "status!='archived'";
-    const qFold = foldSearch(focused.value ?? "");
     const rows = (await db.prepare(`SELECT id, full_name, discord_username FROM members WHERE ${cond} ORDER BY full_name`).all()).results
       .filter((m) => !qFold || foldSearch(m.full_name).includes(qFold) || foldSearch(m.discord_username ?? "").includes(qFold))
       .slice(0, 25);
@@ -247,8 +299,9 @@ export async function handleAutocomplete(it, ctx) {
     };
   }
   if (focused.name === "rutbe") {
-    const rows = (await db.prepare("SELECT id, name, position FROM ranks WHERE archived=0 AND lower(name) LIKE ? ORDER BY position, name LIMIT 25")
-      .bind(`%${q}%`).all()).results;
+    const rows = (await db.prepare("SELECT id, name, position FROM ranks WHERE archived=0 ORDER BY position, name").all()).results
+      .filter((r) => !qFold || foldSearch(r.name).includes(qFold))
+      .slice(0, 25);
     return { type: 8, data: { choices: rows.map((r) => ({ name: `${r.position}. ${r.name}`.slice(0, 100), value: String(r.id) })) } };
   }
   if (focused.name === "sirket") {
@@ -264,32 +317,36 @@ export async function handleAutocomplete(it, ctx) {
       return { type: 8, data: { choices: own.results.map((c) => ({ name: c.name.slice(0, 100), value: String(c.id) })) } };
     }
     const cond = cmdName === "sirket-aktiflestir" ? "status='archived'" : "status!='archived'";
-    const rows = (await db.prepare(`SELECT id, name FROM companies WHERE ${cond} AND (lower(name) LIKE ? OR code LIKE ?) ORDER BY name LIMIT 25`)
-      .bind(`%${q}%`, `%${q}%`).all()).results;
+    const rows = (await db.prepare(`SELECT id, name, code FROM companies WHERE ${cond} ORDER BY name LIMIT 99`).all()).results
+      .filter((c) => !qFold || foldSearch(c.name).includes(qFold) || c.code.includes(qFold))
+      .slice(0, 25);
     return { type: 8, data: { choices: rows.map((c) => ({ name: c.name.slice(0, 100), value: String(c.id) })) } };
   }
   if (focused.name === "hedef") {
-    const rows = (await db.prepare("SELECT id, name FROM companies WHERE status='active' AND (lower(name) LIKE ? OR code LIKE ?) ORDER BY name LIMIT 25")
-      .bind(`%${q}%`, `%${q}%`).all()).results;
+    const rows = (await db.prepare("SELECT id, name, code FROM companies WHERE status='active' ORDER BY name LIMIT 99").all()).results
+      .filter((c) => !qFold || foldSearch(c.name).includes(qFold) || c.code.includes(qFold))
+      .slice(0, 25);
     return {
       type: 8,
       data: { choices: rows.map((c) => ({ name: `🏢 ${c.name}`.slice(0, 100), value: String(c.id) })) },
     };
   }
   if (focused.name === "siparis") {
-    const rows = (await db.prepare("SELECT id, company_name_snapshot, delivered_cartons, requested_cartons FROM orders WHERE status='active' AND lower(company_name_snapshot) LIKE ? ORDER BY id DESC LIMIT 25")
-      .bind(`%${q}%`).all()).results;
+    const rows = (await db.prepare("SELECT id, company_name_snapshot, delivered_cartons, requested_cartons FROM orders WHERE status='active' ORDER BY id DESC LIMIT 99").all()).results
+      .filter((o) => !qFold || foldSearch(o.company_name_snapshot).includes(qFold))
+      .slice(0, 25);
     return {
       type: 8,
       data: { choices: rows.map((o) => ({ name: `#${o.id} ${o.company_name_snapshot} (${o.delivered_cartons}/${o.requested_cartons ?? "?"})`.slice(0, 100), value: String(o.id) })) },
     };
   }
   if (focused.name === "arac") {
-    const rows = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons, min_deliveries FROM vehicles WHERE active=1 AND (lower(display_name) LIKE ? OR vehicle_code LIKE ?) ORDER BY capacity_cartons, display_name LIMIT 25")
-      .bind(`%${q}%`, `%${q}%`).all()).results;
+    const rows = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons FROM vehicles WHERE active=1 ORDER BY capacity_cartons, display_name").all()).results
+      .filter((v) => !qFold || foldSearch(v.display_name).includes(qFold) || v.vehicle_code.includes(qFold))
+      .slice(0, 25);
     return {
       type: 8,
-      data: { choices: rows.map((v) => ({ name: `${v.display_name} (${v.capacity_cartons} koli • ${v.min_deliveries}+ teslimat)`.slice(0, 100), value: v.vehicle_code })) },
+      data: { choices: rows.map((v) => ({ name: `${v.display_name} (${v.capacity_cartons} koli)`.slice(0, 100), value: v.vehicle_code })) },
     };
   }
   return { type: 8, data: { choices: [] } };
@@ -349,10 +406,6 @@ async function cmdSoforEkle(it, user, ctx) {
   if (!targetUid && !username) return reply("Discord kullanıcısı seç veya kullanıcı adı yaz.");
   if (username && !/^[a-z0-9_.]{2,32}$/.test(username)) return reply("Discord kullanıcı adı geçersiz.");
 
-  const sayac = opt(it, "sayac");
-  if (sayac !== undefined && (!Number.isInteger(sayac) || sayac < 0 || sayac > 10_000_000))
-    return reply("Sayaç 0 ile 10.000.000 arasında bir tam sayı olmalı.");
-
   const rankInput = opt(it, "rutbe");
   let rank = rankInput ? await findRank(db, rankInput) : await db.prepare("SELECT * FROM ranks WHERE name='Driver' AND archived=0").first();
   if (rankInput && !rank) return reply("Seçilen rütbe bulunamadı.");
@@ -368,8 +421,8 @@ async function cmdSoforEkle(it, user, ctx) {
 
   const iso = now().toISOString();
   const status = targetUid ? "active" : "roster";
-  const r = await db.prepare("INSERT INTO members (full_name, discord_username, discord_id, rank_id, status, counter_baseline, created_at, activated_at) VALUES (?,?,?,?,?,?,?,?)")
-    .bind(fn.value, username, targetUid, rank?.id ?? null, status, sayac ?? null, iso, targetUid ? iso : null).run();
+  const r = await db.prepare("INSERT INTO members (full_name, discord_username, discord_id, rank_id, status, counter_baseline, created_at, activated_at) VALUES (?,?,?,?,?,0,?,?)")
+    .bind(fn.value, username, targetUid, rank?.id ?? null, status, iso, targetUid ? iso : null).run();
   await audit(db, now(), user.id, "member_add", `member:${r.meta.last_row_id}`, { full_name: fn.value, username, targetUid, rank: rank?.name });
   return reply(`**${fn.value}** kadroya eklendi ✅ (Rütbe: ${rank?.name ?? "-"})`);
 }
@@ -385,10 +438,9 @@ async function cmdSoforDuzenle(it, user, ctx) {
   const targetUid = opt(it, "kullanici") ? String(opt(it, "kullanici")) : null;
   const resolvedUser = targetUid ? it.data?.resolved?.users?.[targetUid] : null;
   const rawUname = resolvedUser?.username ?? opt(it, "kullanici_adi");
-  const sayac = opt(it, "sayac");
 
-  if (!yeniAdRaw && !targetUid && !rawUname && sayac === undefined)
-    return reply("En az bir değişiklik alanı girmelisin (yeni_ad, kullanici, kullanici_adi veya sayac).");
+  if (!yeniAdRaw && !targetUid && !rawUname)
+    return reply("En az bir değişiklik alanı girmelisin (yeni_ad, kullanici veya kullanici_adi).");
 
   let newName = m.full_name;
   if (yeniAdRaw) {
@@ -399,8 +451,6 @@ async function cmdSoforDuzenle(it, user, ctx) {
   const newDiscordId = targetUid ?? m.discord_id;
   const newUsername = rawUname ? normUsername(rawUname) : m.discord_username;
   if (rawUname && !/^[a-z0-9_.]{2,32}$/.test(newUsername)) return reply("Discord kullanıcı adı geçersiz.");
-  if (sayac !== undefined && (!Number.isInteger(sayac) || sayac < 0 || sayac > 10_000_000))
-    return reply("Sayaç 0 ile 10.000.000 arasında bir tam sayı olmalı.");
 
   if (targetUid && targetUid !== m.discord_id) {
     const dup = await db.prepare("SELECT full_name FROM members WHERE discord_id=? AND id!=?").bind(targetUid, m.id).first();
@@ -413,11 +463,11 @@ async function cmdSoforDuzenle(it, user, ctx) {
 
   const newStatus = m.status === "roster" && newDiscordId ? "active" : m.status;
   const iso = now().toISOString();
-  await db.prepare("UPDATE members SET full_name=?, discord_id=?, discord_username=?, counter_baseline=?, status=?, activated_at=COALESCE(activated_at, ?) WHERE id=?")
-    .bind(newName, newDiscordId, newUsername, sayac ?? m.counter_baseline, newStatus, newDiscordId ? iso : null, m.id).run();
+  await db.prepare("UPDATE members SET full_name=?, discord_id=?, discord_username=?, status=?, activated_at=COALESCE(activated_at, ?) WHERE id=?")
+    .bind(newName, newDiscordId, newUsername, newStatus, newDiscordId ? iso : null, m.id).run();
   await audit(db, now(), user.id, "member_edit", `member:${m.id}`, {
-    old: { full_name: m.full_name, discord_id: m.discord_id, discord_username: m.discord_username, counter_baseline: m.counter_baseline },
-    new: { full_name: newName, discord_id: newDiscordId, discord_username: newUsername, counter_baseline: sayac ?? m.counter_baseline },
+    old: { full_name: m.full_name, discord_id: m.discord_id, discord_username: m.discord_username },
+    new: { full_name: newName, discord_id: newDiscordId, discord_username: newUsername },
   });
   return reply(`**${newName}** bilgileri güncellendi ✅`);
 }
@@ -491,7 +541,7 @@ async function cmdCihazIptal(it, user, ctx) {
     .bind(now().toISOString(), found.member.id).run();
   await audit(db, now(), user.id, "device_revoke", `member:${found.member.id}`, { revoked_count: res.meta.changes });
   if (res.meta.changes === 0) return reply(`**${found.member.full_name}** için aktif cihaz anahtarı bulunamadı.`);
-  return reply(`**${found.member.full_name}** için ${res.meta.changes} aktif cihaz anahtarı iptal edildi ✅ (Tekrar kullanmak için yeniden kayıt olmalı.)`);
+  return reply(`**${found.member.full_name}** için ${res.meta.changes} aktif cihaz anahtarı iptal edildi ✅`);
 }
 
 async function cmdSoforler(it, user, ctx) {
@@ -505,12 +555,15 @@ async function cmdSoforler(it, user, ctx) {
     const who = m.discord_id ? `<@${m.discord_id}>` : m.discord_username ? `@${m.discord_username}` : "-";
     return `${i + 1}. ${badge[m.status] ?? ""} **${m.full_name}** • ${m.rank_name ?? "Rütbesiz"} • ${who}`;
   });
-  const desc = lines.length ? lines.join("\n").slice(0, 3900) : "Bu listede şoför bulunmuyor.";
-  return replyEmbed({
+  const plainLines = rows.map((m, i) => `${i + 1}. ${m.full_name} | ${m.rank_name ?? "Rütbesiz"} | ${m.discord_username ? "@" + m.discord_username : m.discord_id ?? "-"} | ${m.status}`);
+  return smartListResponse({
     title: `Velvet Logistics Kadrosu (${rows.length})`,
-    description: desc,
     color: 0x2b7de9,
-    footer: { text: "🟢 Uygulama onaylı • 🟡 Kayıt bekliyor • 📦 Arşiv" },
+    footer: "🟢 Uygulama onaylı • 🟡 Kayıt bekliyor • 📦 Arşiv",
+    lines,
+    plainLines,
+    emptyText: "Bu listede şoför bulunmuyor.",
+    filename: "velvet-soforler.txt",
   });
 }
 
@@ -548,13 +601,12 @@ async function cmdRutbeSil(it, user, ctx) {
 }
 
 async function cmdAraclar(it, user, ctx) {
-  const rows = (await ctx.db.prepare("SELECT display_name, capacity_cartons, min_deliveries FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC, min_deliveries ASC, display_name ASC").all()).results;
-  const desc = rows.map((v) => `• **${v.display_name}** — **${v.capacity_cartons} koli** • Şart: **${v.min_deliveries}+ teslimat**`).join("\n");
+  const rows = (await ctx.db.prepare("SELECT display_name, capacity_cartons FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC, display_name ASC").all()).results;
+  const desc = rows.map((v) => `• **${v.display_name}** — Maks. kapasite: **${v.capacity_cartons} koli**`).join("\n");
   return replyEmbed({
     title: "Velvet Logistics Araç Kataloğu",
     description: desc || "Araç tanımlı değil.",
     color: 0xe67e22,
-    footer: { text: "Şoför sayacının yettiği araçları ve daha düşük kapasiteli araçları kullanabilir." },
   });
 }
 
@@ -563,23 +615,21 @@ async function cmdAracEkle(it, user, ctx) {
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
   const name = String(opt(it, "ad") ?? "").trim().replace(/\s+/g, " ");
   const capacity = opt(it, "kapasite");
-  const minDel = opt(it, "gerekli_teslimat") ?? 0;
   const code = slugCode(name);
   if (name.length < 2 || name.length > 40 || !code) return reply("Geçerli bir araç adı yaz (2-40 karakter).");
   if (!Number.isInteger(capacity) || capacity < 1 || capacity > 500) return reply("Kapasite 1 ile 500 arasında tam sayı olmalı.");
-  if (!Number.isInteger(minDel) || minDel < 0 || minDel > 10_000_000) return reply("Gerekli teslimat 0 veya daha büyük tam sayı olmalı.");
 
   const existing = await db.prepare("SELECT * FROM vehicles WHERE vehicle_code=? OR lower(display_name)=lower(?)").bind(code, name).first();
   if (existing && existing.active === 1) return reply(`**${existing.display_name}** zaten aktif araç listesinde.`);
   if (existing && existing.active === 0) {
-    await db.prepare("UPDATE vehicles SET display_name=?, capacity_cartons=?, min_deliveries=?, active=1 WHERE vehicle_code=?")
-      .bind(name, capacity, minDel, existing.vehicle_code).run();
+    await db.prepare("UPDATE vehicles SET display_name=?, capacity_cartons=?, min_deliveries=0, active=1 WHERE vehicle_code=?")
+      .bind(name, capacity, existing.vehicle_code).run();
   } else {
-    await db.prepare("INSERT INTO vehicles (vehicle_code, display_name, capacity_cartons, min_deliveries, active) VALUES (?,?,?,?,1)")
-      .bind(code, name, capacity, minDel).run();
+    await db.prepare("INSERT INTO vehicles (vehicle_code, display_name, capacity_cartons, min_deliveries, active) VALUES (?,?,?,0,1)")
+      .bind(code, name, capacity).run();
   }
-  await audit(db, now(), user.id, "vehicle_add", code, { name, capacity, min_deliveries: minDel });
-  return reply(`**${name}** eklendi ✅ (Kapasite: ${capacity} koli, Şart: ${minDel}+ teslimat)`);
+  await audit(db, now(), user.id, "vehicle_add", code, { name, capacity });
+  return reply(`**${name}** eklendi ✅ (Kapasite: ${capacity} koli)`);
 }
 
 async function cmdAracKaldir(it, user, ctx) {
@@ -686,16 +736,23 @@ async function cmdSirketAktiflestir(it, user, ctx) {
 }
 
 async function cmdSirketler(it, user, ctx) {
-  const rows = (await ctx.db.prepare("SELECT name, discord_channel_id, partner_role_id, owner_name, commission_type, commission_value FROM companies WHERE status='active' ORDER BY name ASC").all()).results;
-  const lines = rows.map((c) => {
+  const rows = (await ctx.db.prepare("SELECT name, discord_channel_id, owner_name, commission_type, commission_value FROM companies WHERE status='active' ORDER BY name ASC LIMIT 99").all()).results;
+  const lines = rows.map((c, i) => {
     const comm = c.commission_value ? (c.commission_type === "per_carton" ? ` • $${c.commission_value}/koli` : ` • %${c.commission_value}`) : "";
     const owner = c.owner_name ? ` (${c.owner_name})` : "";
-    return `🟢 **${c.name}**${owner} → ${c.discord_channel_id ? `<#${c.discord_channel_id}>` : "-"}${comm}`;
+    return `${i + 1}. 🟢 **${c.name}**${owner} → ${c.discord_channel_id ? `<#${c.discord_channel_id}>` : "-"}${comm}`;
   });
-  return replyEmbed({
+  const plainLines = rows.map((c, i) => {
+    const comm = c.commission_value ? (c.commission_type === "per_carton" ? `$${c.commission_value}/koli` : `%${c.commission_value}`) : "-";
+    return `${i + 1}. ${c.name} | Sahip: ${c.owner_name ?? "-"} | Komisyon: ${comm}`;
+  });
+  return smartListResponse({
     title: `Anlaşmalı İş Ortakları (${rows.length})`,
-    description: lines.length ? lines.join("\n").slice(0, 3900) : "Henüz eklenmemiş (/sirket-ekle ile ekle).",
     color: 0x2ecc71,
+    lines,
+    plainLines,
+    emptyText: "Henüz eklenmemiş (/sirket-ekle ile ekle).",
+    filename: "velvet-sirketler.txt",
   });
 }
 
@@ -709,7 +766,7 @@ async function cmdKategoriAyarla(it, user, ctx) {
   if (!key || !catId) return reply("Geçersiz kategori seçimi.");
   await setSetting(db, now(), key, catId);
   await audit(db, now(), user.id, "setting_category", key, { category_id: catId });
-  return reply(`<#${catId}> kategorisi "${amac === "aktif_kategori" ? "Aktif Sevkiyatlar" : "Tamamlanmış Sevkiyatlar"}" için ayarlandı ✅`);
+  return reply(`<#${catId}> kategorisi ayarlandı ✅`);
 }
 
 export async function handleAdminCommand(it, user, ctx) {
