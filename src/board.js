@@ -84,7 +84,7 @@ export async function handleBoardButton(it, user, ctx, action) {
   const curNow = now();
 
   if (action === "help") {
-    return reply("**Velvet Logistics — Nasıl Çalışır?**\n\n1) **ELD Programı:** #velvet-eld kanalından indirip kur, sürüşte Turu Başlat / Bitir yap.\n2) **Programsız Bildirim:** Teslimat Bildir butonuna bas, aracını ve firmayı seç, koli ve saatleri yaz.\n3) **Sipariş Takibi:** Açık siparişleri Canlı Pano'dan görürsün; yoksa oyun içi kontrol et.");
+    return reply("**Velvet Logistics — Nasıl Çalışır?**\n\n1) **ELD Tableti:** #velvet-eld kanalından indirip kur, sürüşte Turu Başlat / Bitir yap.\n2) **Programsız Bildirim:** Teslimat Bildir butonuna bas, aracını ve firmayı seç, koli ve saatleri yaz.\n3) **Sipariş Takibi:** Açık siparişleri Canlı Pano'dan görürsün; yoksa Serbest Piyasa seçebilirsin.");
   }
 
   const found = await findOrAutoRegisterDriver(it, user, ctx);
