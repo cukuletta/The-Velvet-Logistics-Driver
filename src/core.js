@@ -70,7 +70,8 @@ export async function isApprover(db, env, discordId) {
 export function validateRegistration(input) {
   const full_name = String(input?.full_name ?? "").trim().replace(/\s+/g, " ");
   const discord_username = normUsername(input?.discord_username);
-  const counter = typeof input?.counter === "string" && input.counter.trim() !== "" ? Number(input.counter) : input?.counter;
+  const rawC = input?.counter;
+  const counter = rawC === undefined || rawC === null || String(rawC).trim() === "" ? 0 : (typeof rawC === "string" ? Number(rawC) : rawC);
   if (full_name.length < 3 || full_name.length > 60 || !/^[\p{L}][\p{L} .'-]*$/u.test(full_name))
     return { ok: false, error: "İsim soyisim 3-60 karakter olmalı ve yalnızca harf içermeli." };
   if (!full_name.includes(" ")) return { ok: false, error: "İsim ve soyismi birlikte yazın." };
@@ -149,9 +150,7 @@ export function approvalMessage(reg, decision = null, selectedRole = null) {
     fields: [
       { name: "Ad Soyad", value: reg.full_name, inline: true },
       { name: "Discord", value: `<@${reg.discord_id}> (@${reg.discord_username})`, inline: true },
-      { name: "Teslimat sayacı", value: String(reg.claimed_counter), inline: true },
     ],
-    footer: { text: "İstatistikler bu sayaçtan sonraki koşularla başlar." },
   };
   if (!decision && selectedRole?.id) {
     embed.fields.push({ name: "Seçilen Discord Rolü", value: `<@&${selectedRole.id}>`, inline: true });
