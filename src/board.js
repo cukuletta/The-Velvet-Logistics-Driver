@@ -1,8 +1,9 @@
-// #teslimat-bildir kanalındaki [📦 Teslimat Bildir] ve [❓ Nasıl Çalışır?] buton akışı.
-import { createManualDispatch, findOrAutoRegisterDriver, getDriverCurrentCounter } from "./dispatches.js";
+// #teslimat-bildir kanalındaki [Teslimat Bildir] (99 firma sayfalı) ve [Nasıl Çalışır?] akışı.
+import { createManualDispatch, findOrAutoRegisterDriver } from "./dispatches.js";
 
 const reply = (content) => ({ type: 4, data: { content, flags: 64 } });
 const draftKey = (uid) => `board_draft:${uid}`;
+const PAGE_SIZE = 24;
 
 const getSetting = async (db, key) => (await db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first())?.value ?? null;
 async function setSetting(db, now, key, value) {
@@ -11,75 +12,68 @@ async function setSetting(db, now, key, value) {
 }
 
 async function buildPickerPayload(db, member, draft) {
-  const counter = await getDriverCurrentCounter(db, member.id, member.counter_baseline);
-  const vehicles = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons, min_deliveries FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC, min_deliveries ASC LIMIT 25").all()).results;
+  const vehicles = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC LIMIT 25").all()).results;
   const activeOrders = (await db.prepare("SELECT company_id FROM orders WHERE status='active'").all()).results;
   const activeSet = new Set(activeOrders.map((o) => Number(o.company_id)));
-  const companies = (await db.prepare("SELECT id, name FROM companies WHERE status='active' ORDER BY name ASC").all()).results
-    .sort((a, b) => (activeSet.has(b.id) ? 1 : 0) - (activeSet.has(a.id) ? 1 : 0) || a.name.localeCompare(b.name, "tr"))
-    .slice(0, 49);
+  const companies = (await db.prepare("SELECT id, name FROM companies WHERE status='active' ORDER BY name ASC LIMIT 99").all()).results
+    .sort((a, b) => (activeSet.has(b.id) ? 1 : 0) - (activeSet.has(a.id) ? 1 : 0) || a.name.localeCompare(b.name, "tr"));
+
+  const totalPages = Math.max(1, Math.ceil(companies.length / PAGE_SIZE));
+  const page = Math.min(Math.max(0, Number(draft.page) || 0), totalPages - 1);
+  const pageSlice = companies.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
 
   const vehOptions = vehicles.map((v) => ({
-    label: `${counter < v.min_deliveries ? "🔒 " : ""}${v.display_name} (${v.capacity_cartons} koli)`.slice(0, 100),
-    description: v.min_deliveries > 0 ? `Gereken: ${v.min_deliveries}+ teslimat` : "Başlangıç seviyesi",
+    label: `${v.display_name} (${v.capacity_cartons} koli)`.slice(0, 100),
+    description: `Maks. kapasite: ${v.capacity_cartons} koli`,
     value: v.vehicle_code,
     default: draft.vehicle_code === v.vehicle_code,
   }));
 
-  const toCompOpt = (c) => ({
-    label: `${activeSet.has(c.id) ? "🟢 " : "🏢 "}${c.name}`.slice(0, 100),
-    description: activeSet.has(c.id) ? "Şu an açık sipariş var" : "Anlaşmalı iş ortağı",
-    value: String(c.id),
-    default: draft.target === String(c.id),
-  });
-  const freeOpt = {
-    label: "🌐 Serbest Piyasa (Diğer İşletme)",
-    description: "Anlaşmalı firma dışında teslimat yaptım",
-    value: "free_market",
-    default: draft.target === "free_market",
-  };
-
-  const components = [
-    { type: 1, components: [{ type: 3, custom_id: "board:veh", placeholder: "1. Kullandığın aracı seç...", options: vehOptions }] },
+  const compOptions = [
+    ...pageSlice.map((c) => ({
+      label: `${activeSet.has(c.id) ? "🟢 " : "🏢 "}${c.name}`.slice(0, 100),
+      description: activeSet.has(c.id) ? "Şu an açık sipariş var" : "Anlaşmalı iş ortağı",
+      value: String(c.id),
+      default: draft.target === String(c.id),
+    })),
+    {
+      label: "🌐 Serbest Piyasa (Diğer İşletme)",
+      description: "Anlaşmalı firma dışında teslimat yaptım",
+      value: "free_market",
+      default: draft.target === "free_market",
+    },
   ];
 
-  if (companies.length <= 24) {
-    components.push({
-      type: 1,
-      components: [{ type: 3, custom_id: "board:comp", placeholder: "2. Firma veya Serbest Piyasa seç...", options: [...companies.map(toCompOpt), freeOpt] }],
-    });
-  } else {
-    components.push({
-      type: 1,
-      components: [{ type: 3, custom_id: "board:comp", placeholder: "2. Firma seç (1. Liste)...", options: companies.slice(0, 25).map(toCompOpt) }],
-    });
-    components.push({
-      type: 1,
-      components: [{ type: 3, custom_id: "board:comp2", placeholder: "2b. Diğer firmalar / Serbest Piyasa...", options: [...companies.slice(25).map(toCompOpt), freeOpt] }],
-    });
+  const actionRow = [];
+  if (totalPages > 1) {
+    actionRow.push(
+      { type: 2, style: 2, label: "◀ Önceki", custom_id: "board:cprev", disabled: page <= 0 },
+      { type: 2, style: 2, label: "Sonraki ▶", custom_id: "board:cnext", disabled: page >= totalPages - 1 }
+    );
   }
-
-  components.push({
-    type: 1,
-    components: [{ type: 2, style: 3, label: "📝 Koli ve Saatleri Gir →", custom_id: "board:next" }],
-  });
+  actionRow.push({ type: 2, style: 3, label: "📝 Koli ve Saatleri Gir →", custom_id: "board:next" });
 
   const selVeh = vehicles.find((v) => v.vehicle_code === draft.vehicle_code);
   const selCompName = draft.target === "free_market"
     ? "🌐 Serbest Piyasa"
     : (companies.find((c) => String(c.id) === draft.target)?.name ?? "Henüz seçilmedi");
 
+  const pageHint = totalPages > 1 ? ` • Firma Sayfası ${page + 1}/${totalPages}` : "";
   return {
     embeds: [{
       title: "📦 Manuel Teslimat Bildirimi",
-      description: `Merhaba **${member.full_name}** (Sayacın: **${counter}**)\nAşağıdan aracını ve teslimat yaptığın firmayı seçip **Koli ve Saatleri Gir** butonuna bas.`,
+      description: `Merhaba **${member.full_name}**\nAşağıdan aracını ve teslimat yaptığın firmayı seçip **Koli ve Saatleri Gir** butonuna bas.${pageHint}`,
       color: 0x2ecc71,
       fields: [
         { name: "Seçilen Araç", value: selVeh ? `${selVeh.display_name} (${selVeh.capacity_cartons} koli)` : "Henüz seçilmedi", inline: true },
         { name: "Seçilen Hedef", value: selCompName, inline: true },
       ],
     }],
-    components,
+    components: [
+      { type: 1, components: [{ type: 3, custom_id: "board:veh", placeholder: "1. Kullandığın aracı seç...", options: vehOptions }] },
+      { type: 1, components: [{ type: 3, custom_id: "board:comp", placeholder: `2. Firma veya Serbest Piyasa seç${totalPages > 1 ? ` (${page + 1}/${totalPages})` : ""}...`, options: compOptions }] },
+      { type: 1, components: actionRow },
+    ],
     flags: 64,
     allowed_mentions: { parse: [] },
   };
@@ -91,11 +85,11 @@ export async function handleBoardButton(it, user, ctx, action) {
 
   if (action === "help") {
     return reply(
-      "**🚚 Velvet Logistics — Nasıl Çalışır?**\n\n" +
-      "1️⃣ **ELD Tableti Kullanıyorsan:** `#velvet-eld` kanalından programı indirip kur, sürüşe çıkarken **Turu Başlat**'a bas, bitince **Turu Bitir**'e bas.\n" +
-      "2️⃣ **Program İndirmeden Bildireceksen:** Bu kanaldaki yeşil **📦 Teslimat Bildir** butonuna bas → aracını ve firmayı seç → koli ve saatleri yaz.\n" +
-      "3️⃣ **Sipariş Takibi:** Hangi firmada açık sipariş olduğunu hemen üstteki **Canlı Pano**'da görürsün. Sipariş yoksa **Serbest Piyasa** çalışabilirsin.\n" +
-      "4️⃣ **Araç Seviyeleri:** 0+ (5 koli) • 25+ (8 koli) • 100+ (12 koli) • 250+ (15 koli) • 500+ (20 koli) • 1000+ (30 koli)"
+      "**Velvet Logistics — Nasıl Çalışır?**\n\n" +
+      "**Otomatik ELD programı:** `#velvet-eld` kanalından programı indir ve giriş yap, sürüşe çıkarken aracını ve firmayı seçip **Turu Başlat**'a bas, iş sonu **Turu Bitir**' bas ve çıkan tabloyu Evet ile onayla.\n" +
+      "**Discord üzerinden log:** Bu kanaldaki **Teslimat Bildir** butonuna bas → aracını ve firmayı seç → koli ve saatleri yaz. Otomatik şekilde göndermek istersen programı kullanabilirsin.\n" +
+      "**Sipariş Takibi:** Hangi firmada açık sipariş olduğunu hemen üstteki **Canlı Pano**'da görürsün. Sipariş gözükmüyorsa, oyun içindeki listeyi kontrol et."\n" +
+      "**Bilgilendirme:** Sunucu yönetimi avantaj sağlayan 3. parti uygulamalara karşıdır, Velvet ELD uygulaması **chatlog parser** olarak trucker sistemine ait sistemsel mesajları okur ve başlangıç+bitiş saatiniz ile koli sayınızı hesaplar. İndirme zorunluluğunuz yoktur, tercihinize bağlıdır. Açık kaynaktır, virüs içermez. Dilerseniz Virustotal atabilirsiniz."
     );
   }
 
@@ -104,7 +98,7 @@ export async function handleBoardButton(it, user, ctx, action) {
   const member = found.member;
 
   if (action === "report") {
-    const draft = { vehicle_code: null, target: null };
+    const draft = { vehicle_code: null, target: null, page: 0 };
     await setSetting(db, curNow, draftKey(user.id), JSON.stringify(draft));
     return { type: 4, data: await buildPickerPayload(db, member, draft) };
   }
@@ -118,8 +112,14 @@ export async function handleBoardButton(it, user, ctx, action) {
     return { type: 7, data: await buildPickerPayload(db, member, draft) };
   }
 
-  if (action === "comp" || action === "comp2") {
+  if (action === "comp") {
     draft.target = it.data?.values?.[0] ?? null;
+    await setSetting(db, curNow, draftKey(user.id), JSON.stringify(draft));
+    return { type: 7, data: await buildPickerPayload(db, member, draft) };
+  }
+
+  if (action === "cprev" || action === "cnext") {
+    draft.page = Math.max(0, (Number(draft.page) || 0) + (action === "cnext" ? 1 : -1));
     await setSetting(db, curNow, draftKey(user.id), JSON.stringify(draft));
     return { type: 7, data: await buildPickerPayload(db, member, draft) };
   }
@@ -159,7 +159,7 @@ export async function handleBoardModal(it, user, ctx) {
   const rawDraft = await getSetting(db, draftKey(user.id));
   const draft = rawDraft ? (() => { try { return JSON.parse(rawDraft); } catch { return null; } })() : null;
   if (!draft?.vehicle_code || !draft?.target) {
-    return reply("Seçim süresi dolmuş, lütfen tekrar **📦 Teslimat Bildir** butonuna bas.");
+    return reply("Seçim süresi dolmuş, eğer loglar kanala işlenmediyse lütfen tekrar **Teslimat Bildir** butonuna bas.");
   }
 
   const fields = {};
@@ -174,7 +174,7 @@ export async function handleBoardModal(it, user, ctx) {
     koli: Number(fields.koli),
     baslangic_saati: fields.baslangic_saati,
     bitis_saati: fields.bitis_saati,
-  }, curNow, ctx.waitUntil);
+  }, curNow);
 
   if (res.ok) {
     await db.prepare("DELETE FROM settings WHERE key=?").bind(draftKey(user.id)).run();
