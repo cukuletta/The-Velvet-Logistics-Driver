@@ -1,8 +1,9 @@
-// Sevkiyat alma API'si, tam otomatik işleme, geri alma/düzenleme, otomatik şoför kaydı ve raporlama.
+// Sevkiyat alma API'si, tam otomatik işleme, sayaçsız temiz tasarım, SQL hızlı özet ve taşmasız raporlar.
 import { linkApprovedDispatchToOrder, adjustOrderCartons } from "./orders.js";
 
 const enc = new TextEncoder();
 const TR_OFFSET_MS = 3 * 3600 * 1000;
+const foldSearch = (s) => String(s ?? "").trim().toLocaleLowerCase("tr").replace(/ı/g, "i");
 
 const PERIOD_CHOICES = [
   { name: "Haftalık (Bu hafta Pzt-Paz)", value: "haftalik" },
@@ -147,6 +148,56 @@ async function audit(db, now, actor, action, target, details) {
 
 const getSetting = async (db, key) => (await db.prepare("SELECT value FROM settings WHERE key=?").bind(key).first())?.value ?? null;
 
+function smartOutputResponse({ title, color, footer, blocks, plainText, summaryFallback, emptyText, filename, sep = "\n" }) {
+  if (!blocks.length) {
+    return replyEmbed({ title, description: emptyText, color, ...(footer ? { footer: { text: footer } } : {}) });
+  }
+  const chunks = [];
+  let cur = "";
+  for (const b of blocks) {
+    const next = cur ? `${cur}${sep}${b}` : b;
+    if (next.length > 3800) {
+      if (cur) chunks.push(cur);
+      cur = b.slice(0, 3800);
+    } else {
+      cur = next;
+    }
+  }
+  if (cur) chunks.push(cur);
+
+  if (chunks.length === 1) {
+    return replyEmbed({ title, description: chunks[0], color, ...(footer ? { footer: { text: footer } } : {}) });
+  }
+  if (chunks.length === 2 && (title.length * 2 + chunks[0].length + chunks[1].length) <= 5400) {
+    return {
+      type: 4,
+      data: {
+        embeds: [
+          { title: `${title} (1/2)`, description: chunks[0], color },
+          { title: `${title} (2/2)`, description: chunks[1], color, ...(footer ? { footer: { text: footer } } : {}) },
+        ],
+        flags: 0,
+        allowed_mentions: { parse: [] },
+      },
+    };
+  }
+
+  const fileBody = `${title}\n${"=".repeat(44)}\n\n${plainText ?? blocks.join(sep).replace(/\*\*/g, "")}`;
+  const summaryDesc = `${(summaryFallback ?? chunks[0]).slice(0, 3200)}\n\n📎 **Çıktı uzun olduğu için eksiksiz tam rapor ekteki \`${filename}\` dosyasındadır!**`;
+  const fd = new FormData();
+  fd.append("payload_json", JSON.stringify({
+    type: 4,
+    data: {
+      embeds: [{ title, description: summaryDesc, color, ...(footer ? { footer: { text: footer } } : {}) }],
+      attachments: [{ id: 0, filename }],
+      flags: 0,
+      allowed_mentions: { parse: [] },
+    },
+  }));
+  fd.append("files[0]", new Blob([fileBody], { type: "text/plain; charset=utf-8" }), filename);
+  return fd;
+}
+
 // ---------------------------------------------------------------- Türkiye saati ve biçimlendirme
 const pad2 = (n) => String(n).padStart(2, "0");
 const toTrDate = (isoOrDate) => new Date((isoOrDate instanceof Date ? isoOrDate.getTime() : Date.parse(isoOrDate)) + TR_OFFSET_MS);
@@ -206,7 +257,7 @@ export function getPeriodRange(donem, now = new Date()) {
   return { title: `SON 30 GÜN RAPORU (${fmtDay(startMs)}-${fmtDay(now.getTime())})`, header: "30 GÜNLÜK TESLİMAT", startIso: new Date(startMs).toISOString(), endIso };
 }
 
-// ---------------------------------------------------------------- Cihaz kimlik doğrulama & sayaç
+// ---------------------------------------------------------------- Cihaz kimlik doğrulama & ELD API (Sayaç kısıtsız)
 async function authenticateDevice(db, request) {
   const token = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
   if (!token) return null;
@@ -243,10 +294,9 @@ export async function deviceConfig(db, request, now = new Date(), env = {}) {
   const auth = await authenticateDevice(db, request);
   if (!auth) return { status: 401, body: { error: "Yetkisiz veya iptal edilmiş cihaz anahtarı." } };
   await db.prepare("UPDATE devices SET last_seen_at=? WHERE id=?").bind(now.toISOString(), auth.device_id).run();
-  const currentCounter = await getDriverCurrentCounter(db, auth.member_id, auth.counter_baseline);
-  const vehicles = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons, min_deliveries FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC, min_deliveries ASC").all()).results
-    .map((v) => ({ ...v, eligible: currentCounter >= v.min_deliveries }));
-  const companies = (await db.prepare("SELECT id, code, name FROM companies WHERE status='active' ORDER BY name ASC").all()).results;
+  const vehicles = (await db.prepare("SELECT vehicle_code, display_name, capacity_cartons, min_deliveries FROM vehicles WHERE active=1 ORDER BY capacity_cartons ASC").all()).results
+    .map((v) => ({ ...v, eligible: true }));
+  const companies = (await db.prepare("SELECT id, code, name FROM companies WHERE status='active' ORDER BY name ASC LIMIT 99").all()).results;
   return {
     status: 200,
     body: {
@@ -256,7 +306,7 @@ export async function deviceConfig(db, request, now = new Date(), env = {}) {
         discord_username: auth.discord_username,
         rank_name: auth.rank_name,
         counter_baseline: auth.counter_baseline,
-        current_counter: currentCounter,
+        current_counter: 9999,
       },
       vehicles,
       companies,
@@ -274,10 +324,21 @@ export async function deviceConfig(db, request, now = new Date(), env = {}) {
 export async function deviceStats(db, request, now = new Date()) {
   const auth = await authenticateDevice(db, request);
   if (!auth) return { status: 401, body: { error: "Yetkisiz veya iptal edilmiş cihaz anahtarı." } };
-  const currentCounter = await getDriverCurrentCounter(db, auth.member_id, auth.counter_baseline);
   const trNow = toTrDate(now);
   const todayStart = new Date(Date.UTC(trNow.getUTCFullYear(), trNow.getUTCMonth(), trNow.getUTCDate(), 0, 0, 0) - TR_OFFSET_MS).toISOString();
   const weekRange = getPeriodRange("haftalik", now);
+
+  const agg = await db.prepare(`
+    SELECT
+      COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN delivered_cartons ELSE 0 END), 0) AS today_cartons,
+      COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN run_count ELSE 0 END), 0) AS today_runs,
+      SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN 1 ELSE 0 END) AS today_tours,
+      COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN delivered_cartons ELSE 0 END), 0) AS week_cartons,
+      COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN run_count ELSE 0 END), 0) AS week_runs,
+      SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN 1 ELSE 0 END) AS week_tours
+    FROM dispatches
+    WHERE member_id=? AND status='completed' AND verification != 'rejected'
+  `).bind(todayStart, todayStart, todayStart, weekRange.startIso, weekRange.startIso, weekRange.startIso, auth.member_id).first();
 
   const recent = (await db.prepare(`
     SELECT d.id, d.dispatch_type, d.company_name_snapshot, v.display_name AS vehicle_name,
@@ -287,23 +348,15 @@ export async function deviceStats(db, request, now = new Date()) {
     JOIN vehicles v ON v.vehicle_code = d.vehicle_code
     WHERE d.member_id=? AND d.verification != 'rejected'
     ORDER BY COALESCE(d.completed_at, d.started_at) DESC
-    LIMIT 30
+    LIMIT 99
   `).bind(auth.member_id).all()).results;
-
-  const sumBetween = (startIso) => recent
-    .filter((r) => r.status === "completed" && (r.completed_at ?? r.started_at) >= startIso)
-    .reduce((acc, r) => ({
-      cartons: acc.cartons + (r.delivered_cartons ?? 0),
-      runs: acc.runs + (r.run_count ?? 0),
-      tours: acc.tours + 1,
-    }), { cartons: 0, runs: 0, tours: 0 });
 
   return {
     status: 200,
     body: {
-      current_counter: currentCounter,
-      today: sumBetween(todayStart),
-      week: sumBetween(weekRange.startIso),
+      current_counter: 9999,
+      today: { cartons: agg?.today_cartons ?? 0, runs: agg?.today_runs ?? 0, tours: agg?.today_tours ?? 0 },
+      week: { cartons: agg?.week_cartons ?? 0, runs: agg?.week_runs ?? 0, tours: agg?.week_tours ?? 0 },
       recent: recent.map((r) => ({ ...r, time_range_tr: formatTrRange(r.started_at, r.completed_at) })),
     },
   };
@@ -321,9 +374,6 @@ export function shipmentMessage(d, extras = {}) {
   const companyText = d.dispatch_type === "free_market"
     ? `🌐 Serbest Piyasa: ${d.company_name_snapshot}`
     : `🏢 ${d.company_name_snapshot}${extras.channelId ? ` (<#${extras.channelId}>)` : ""}`;
-  const counterText = d.order_counter_start != null && d.order_counter_end != null
-    ? (d.order_counter_start === d.order_counter_end ? String(d.order_counter_end) : `${d.order_counter_start} → ${d.order_counter_end}`)
-    : (d.order_counter_end != null ? String(d.order_counter_end) : "-");
   const cartonText = d.delivered_cartons != null ? `${d.delivered_cartons} koli` : "Bilinmiyor";
   const runsText = `${d.run_count} tamamlandı${d.canceled_count ? `, ${d.canceled_count} iptal` : ""}`;
 
@@ -334,7 +384,6 @@ export function shipmentMessage(d, extras = {}) {
     { name: "Teslim Edilen Koli", value: cartonText, inline: true },
     { name: "Koşu Sayısı", value: runsText, inline: true },
     { name: "Tarih ve Saat", value: formatTrRange(d.started_at, d.completed_at), inline: true },
-    { name: "Sipariş Sayacı", value: counterText, inline: true },
   ];
   if (warnings.length) fields.push({ name: "⚠️ Uyarılar / Notlar", value: warnings.map((w) => `• ${w}`).join("\n").slice(0, 1000) });
   if (d.decided_by) {
@@ -452,25 +501,12 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
   if (!loaded.ok || !delivered.ok || !runs.ok || !canceled.ok || !cStart.ok || !cEnd.ok || runs.value === null || canceled.value === null)
     return { status: 400, body: { error: "Koli veya sayaç alanları geçersiz." } };
 
-  const prevCounter = await getDriverCurrentCounter(db, auth.member_id, auth.counter_baseline);
   const warnings = [];
-  if (prevCounter < vehicle.min_deliveries) {
-    warnings.push(`Seviye uyumsuzluğu: şoför sayacı (${prevCounter}), ${vehicle.display_name} için gereken ${vehicle.min_deliveries} teslimatın altında.`);
-  }
   if (loaded.value !== null && delivered.value !== null && loaded.value !== delivered.value) {
     warnings.push(`Yüklenen (${loaded.value}) ve boşaltılan (${delivered.value}) kasa eşit değil.`);
   }
   if (delivered.value !== null && runs.value > 0 && delivered.value > vehicle.capacity_cartons * runs.value) {
     warnings.push(`Teslim edilen (${delivered.value}), ${runs.value} koşuluk araç kapasitesini (${vehicle.capacity_cartons * runs.value}) aşıyor.`);
-  }
-  if (cStart.value !== null && prevCounter > 0 && cStart.value > prevCounter + 1) {
-    warnings.push(`Sayaç atlaması: önceki ${prevCounter}, bu tur başlangıcı ${cStart.value} (${cStart.value - prevCounter - 1} eksik koşu olabilir).`);
-  }
-  if (cStart.value !== null && cEnd.value !== null && cEnd.value < cStart.value) {
-    warnings.push(`Sayaç gerilemesi: başlangıç ${cStart.value} > bitiş ${cEnd.value}.`);
-  }
-  if (cEnd.value !== null && prevCounter > 0 && cEnd.value <= prevCounter) {
-    warnings.push(`Sipariş sayacı (${cEnd.value}) önceki sayaçtan (${prevCounter}) büyük değil.`);
   }
   if (status === "completed" && delivered.value === null) {
     warnings.push("Teslim edilen koli miktarı belirlenemedi (kapasite varsayılmadı).");
@@ -480,7 +516,7 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
   }
   if (dispatchType === "partner" && company) {
     const activeOrd = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(company.id).first();
-    if (!activeOrd) warnings.push(`${companyNameSnapshot} için Discord'da açılmış aktif sevkiyat yok (yine de /hesap defterine işlendi).`);
+    if (!activeOrd) warnings.push(`${companyNameSnapshot} için Discord'da açılmış aktif sipariş yok (yine de /hesap defterine işlendi).`);
   }
 
   const verification = "approved";
@@ -521,8 +557,6 @@ export async function submitDispatch(db, env, rest, request, now = new Date()) {
     canceled_count: canceled.value,
     started_at: new Date(startedMs).toISOString(),
     completed_at: new Date(completedMs).toISOString(),
-    order_counter_start: cStart.value,
-    order_counter_end: cEnd.value,
     verification,
     decided_by: "auto",
     decided_at: isoNow,
@@ -651,8 +685,11 @@ export async function handleDispatchModal(it, user, ctx) {
   let newCompanyId = d.company_id;
   let newCompanyName = d.company_name_snapshot;
   let newDispatchType = d.dispatch_type;
+  let companyNote = "";
   if (fields.company_name && fields.company_name !== d.company_name_snapshot) {
-    const matched = await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?) AND status='active'").bind(fields.company_name).first();
+    const activeComps = (await db.prepare("SELECT * FROM companies WHERE status='active'").all()).results;
+    const fFold = foldSearch(fields.company_name);
+    const matched = activeComps.find((c) => foldSearch(c.name) === fFold);
     if (matched) {
       newCompanyId = matched.id;
       newCompanyName = matched.name;
@@ -661,6 +698,7 @@ export async function handleDispatchModal(it, user, ctx) {
       newCompanyId = null;
       newCompanyName = fields.company_name.slice(0, 80);
       newDispatchType = "free_market";
+      companyNote = " • Serbest Piyasa";
     }
   }
 
@@ -709,7 +747,7 @@ export async function handleDispatchModal(it, user, ctx) {
     updated = await loadDispatchView(db, d.id);
   }
 
-  return { type: 7, data: shipmentMessage(updated, { channelId: updated.company_channel_id, editNote: `<@${user.id}> (${reason})` }) };
+  return { type: 7, data: shipmentMessage(updated, { channelId: updated.company_channel_id, editNote: `<@${user.id}> (${reason}${companyNote})` }) };
 }
 
 // ---------------------------------------------------------------- Raporlar & Manuel Bildirim
@@ -720,9 +758,8 @@ async function cmdRapor(it, user, ctx) {
   const range = getPeriodRange(donem, now());
   const drivers = (await db.prepare("SELECT id, full_name FROM members WHERE status!='archived' ORDER BY full_name ASC").all()).results;
   const rows = (await db.prepare(`
-    SELECT d.*, v.display_name AS vehicle_name
+    SELECT d.member_id, d.dispatch_type, d.company_name_snapshot, d.delivered_cartons, d.started_at, d.completed_at
     FROM dispatches d
-    JOIN vehicles v ON v.vehicle_code = d.vehicle_code
     WHERE d.status='completed' AND d.verification='approved'
       AND COALESCE(d.completed_at, d.started_at) >= ? AND COALESCE(d.completed_at, d.started_at) <= ?
     ORDER BY COALESCE(d.completed_at, d.started_at) DESC
@@ -750,19 +787,19 @@ async function cmdRapor(it, user, ctx) {
     return `**${drv.full_name}**\n${range.header}: **${total} ADET**\n${lines.join("\n")}`;
   });
 
-  let desc = "";
-  let truncated = false;
-  for (const b of blocks) {
-    if ((desc + "\n\n" + b).length > 3800) { truncated = true; break; }
-    desc = desc ? `${desc}\n\n${b}` : b;
-  }
-  if (truncated) desc += "\n\n*(Tam liste için `/rapor-indir` kullanın.)*";
+  const summaryLines = enriched.map(({ drv, list, total }) =>
+    list.length ? `• **${drv.full_name}**: **${total} ADET** (${list.length} tur)` : `• **${drv.full_name}**: Kayıt yok`
+  ).join("\n");
 
-  return replyEmbed({
+  return smartOutputResponse({
     title: range.title,
-    description: desc || "Kayıtlı şoför bulunamadı.",
     color: 0x3498db,
-    footer: { text: `Toplam onaylı sevkiyat: ${rows.length} • Saat dilimi: Europe/Istanbul` },
+    footer: `Toplam onaylı sevkiyat: ${rows.length} • Saat dilimi: Europe/Istanbul`,
+    blocks,
+    summaryFallback: summaryLines,
+    emptyText: "Kayıtlı şoför bulunamadı.",
+    filename: `velvet-rapor-${donem}.txt`,
+    sep: "\n\n",
   });
 }
 
@@ -786,14 +823,14 @@ async function cmdRaporIndir(it, user, ctx) {
     ORDER BY COALESCE(d.completed_at, d.started_at) DESC
   `).bind(range.startIso, range.endIso).all()).results;
 
-  const header = ["Kayıt No", "Şoför", "Rütbe", "Tür", "Firma / Hedef", "Araç", "Yüklenen Koli", "Teslim Edilen Koli", "Koşu", "İptal", "Başlangıç (TR)", "Bitiş (TR)", "Sayaç Başlangıç", "Sayaç Bitiş", "Durum", "Onay", "Uyarılar"];
+  const header = ["Kayıt No", "Şoför", "Rütbe", "Tür", "Firma / Hedef", "Araç", "Yüklenen Koli", "Teslim Edilen Koli", "Koşu", "İptal", "Başlangıç (TR)", "Bitiş (TR)", "Durum", "Onay", "Ödeme", "Uyarılar"];
   const lines = [header.map(csvCell).join(";")];
   for (const r of rows) {
     lines.push([
       r.id, r.full_name, r.rank_name ?? "", r.dispatch_type === "free_market" ? "Serbest Piyasa" : "İş Ortağı",
       r.company_name_snapshot, r.vehicle_name, r.loaded_cartons ?? "", r.delivered_cartons ?? "",
       r.run_count, r.canceled_count, formatTrDateTime(r.started_at), formatTrDateTime(r.completed_at),
-      r.order_counter_start ?? "", r.order_counter_end ?? "", r.status, r.verification, r.warnings ?? "",
+      r.status, r.verification, r.payment_status ?? "", r.warnings ?? "",
     ].map(csvCell).join(";"));
   }
   const csv = lines.join("\r\n");
@@ -815,37 +852,49 @@ async function cmdSoforDetay(it, user, ctx) {
   const { db, env, now } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
   const q = String(opt(it, "sofor") ?? "").trim();
-  const m = /^\d+$/.test(q)
-    ? await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE m.id=?").bind(Number(q)).first()
-    : await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE lower(m.full_name)=lower(?) OR lower(m.discord_username)=lower(?)").bind(q, q.replace(/^@/, "")).first();
+  let m = null;
+  if (/^\d+$/.test(q)) {
+    m = await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id WHERE m.id=?").bind(Number(q)).first();
+  } else {
+    const qFold = foldSearch(q.replace(/^@/, ""));
+    const allM = (await db.prepare("SELECT m.*, r.name AS rank_name FROM members m LEFT JOIN ranks r ON r.id=m.rank_id").all()).results;
+    m = allM.find((x) => foldSearch(x.full_name) === qFold || foldSearch(x.discord_username ?? "") === qFold) ?? null;
+  }
   if (!m) return reply("Şoför bulunamadı.");
 
-  const currentCounter = await getDriverCurrentCounter(db, m.id, m.counter_baseline);
-  const maxVeh = await db.prepare("SELECT MAX(capacity_cartons) AS cap FROM vehicles WHERE active=1 AND min_deliveries<=?").bind(currentCounter).first();
-  const all = (await db.prepare(`
+  const curNow = now();
+  const t7 = new Date(curNow.getTime() - 7 * 86400 * 1000).toISOString();
+  const t30 = new Date(curNow.getTime() - 30 * 86400 * 1000).toISOString();
+
+  const agg = await db.prepare(`
+    SELECT
+      COUNT(*) AS tot_cnt, COALESCE(SUM(delivered_cartons), 0) AS tot_cartons,
+      SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN 1 ELSE 0 END) AS s30_cnt,
+      COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN delivered_cartons ELSE 0 END), 0) AS s30_cartons,
+      SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN 1 ELSE 0 END) AS s7_cnt,
+      COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN delivered_cartons ELSE 0 END), 0) AS s7_cartons
+    FROM dispatches
+    WHERE member_id=? AND status='completed' AND verification='approved'
+  `).bind(t30, t30, t7, t7, m.id).first();
+
+  const recent = (await db.prepare(`
     SELECT d.*, v.display_name AS vehicle_name
     FROM dispatches d JOIN vehicles v ON v.vehicle_code=d.vehicle_code
     WHERE d.member_id=? AND d.status='completed' AND d.verification='approved'
     ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+    LIMIT 15
   `).bind(m.id).all()).results;
 
-  const t7 = new Date(now().getTime() - 7 * 86400 * 1000).toISOString();
-  const t30 = new Date(now().getTime() - 30 * 86400 * 1000).toISOString();
-  const sum = (arr) => arr.reduce((a, r) => ({ cnt: a.cnt + 1, cartons: a.cartons + (r.delivered_cartons ?? 0) }), { cnt: 0, cartons: 0 });
-  const tot = sum(all);
-  const s7 = sum(all.filter((r) => (r.completed_at ?? r.started_at) >= t7));
-  const s30 = sum(all.filter((r) => (r.completed_at ?? r.started_at) >= t30));
-  const last = all[0];
+  const last = recent[0];
   const lastText = last ? `${last.company_name_snapshot} • ${last.delivered_cartons ?? "?"} koli (${last.vehicle_name}) ${formatTrRange(last.started_at, last.completed_at)}` : "Teslimat kaydı bulunamadı.";
-  const hist = all.slice(0, 8).map((r) => `• ${r.dispatch_type === "free_market" ? "🌐 " : ""}${r.company_name_snapshot}: ${r.delivered_cartons ?? "?"} ${formatTrRange(r.started_at, r.completed_at)}`).join("\n") || "Henüz onaylı teslimat yok.";
+  const hist = recent.slice(0, 10).map((r) => `• ${r.dispatch_type === "free_market" ? "🌐 " : ""}${r.company_name_snapshot}: ${r.delivered_cartons ?? "?"} ${formatTrRange(r.started_at, r.completed_at)}`).join("\n") || "Henüz onaylı teslimat yok.";
 
   return replyEmbed({
     title: `Şoför Profili: ${m.full_name}`,
     color: 0x1abc9c,
     fields: [
       { name: "Rütbe / Durum", value: `${m.rank_name ?? "Rütbesiz"} • ${m.status}`, inline: true },
-      { name: "Güncel Sayaç / Maks. Araç", value: `${currentCounter} teslimat (${maxVeh?.cap ?? 5} koli)`, inline: true },
-      { name: "Toplam / Son 30 Gün / Son 7 Gün", value: `Toplam: ${tot.cnt} tur (${tot.cartons} koli)\n30 Gün: ${s30.cnt} tur (${s30.cartons} koli)\n7 Gün: ${s7.cnt} tur (${s7.cartons} koli)` },
+      { name: "Toplam / Son 30 Gün / Son 7 Gün", value: `Toplam: ${agg?.tot_cnt ?? 0} tur (${agg?.tot_cartons ?? 0} koli)\n30 Gün: ${agg?.s30_cnt ?? 0} tur (${agg?.s30_cartons ?? 0} koli)\n7 Gün: ${agg?.s7_cnt ?? 0} tur (${agg?.s7_cartons ?? 0} koli)` },
       { name: "En Son Teslimat", value: lastText },
       { name: "Son Teslimatlar", value: hist.slice(0, 1000) },
     ],
@@ -857,20 +906,29 @@ async function cmdSonTeslimatlar(it, user, ctx) {
   if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
   const drivers = (await db.prepare("SELECT id, full_name FROM members WHERE status!='archived' ORDER BY full_name ASC").all()).results;
   const lastRows = (await db.prepare(`
-    SELECT d.member_id, d.company_name_snapshot, d.dispatch_type, d.delivered_cartons, d.started_at, d.completed_at
-    FROM dispatches d
-    WHERE d.status='completed' AND d.verification='approved'
-    ORDER BY COALESCE(d.completed_at, d.started_at) DESC
+    SELECT member_id, company_name_snapshot, dispatch_type, delivered_cartons, started_at, completed_at
+    FROM (
+      SELECT member_id, company_name_snapshot, dispatch_type, delivered_cartons, started_at, completed_at,
+             ROW_NUMBER() OVER (PARTITION BY member_id ORDER BY COALESCE(completed_at, started_at) DESC, id DESC) AS rn
+      FROM dispatches
+      WHERE status='completed' AND verification='approved'
+    )
+    WHERE rn = 1
   `).all()).results;
-  const lastByDriver = new Map();
-  for (const r of lastRows) if (!lastByDriver.has(r.member_id)) lastByDriver.set(r.member_id, r);
-  const lines = drivers.map((drv) => {
+  const lastByDriver = new Map(lastRows.map((r) => [r.member_id, r]));
+  const blocks = drivers.map((drv) => {
     const r = lastByDriver.get(drv.id);
     if (!r) return `• **${drv.full_name}**: Teslimat kaydı bulunamadı.`;
     const tag = r.dispatch_type === "free_market" ? `Serbest Piyasa (${r.company_name_snapshot})` : r.company_name_snapshot;
     return `• **${drv.full_name}**: ${tag} (${r.delivered_cartons ?? "?"} koli) ${formatTrRange(r.started_at, r.completed_at)}`;
   });
-  return replyEmbed({ title: "Son Onaylı Teslimatlar", description: lines.join("\n").slice(0, 3900) || "Kayıt yok.", color: 0x9b59b6 });
+  return smartOutputResponse({
+    title: "Son Onaylı Teslimatlar",
+    color: 0x9b59b6,
+    blocks,
+    emptyText: "Kayıt yok.",
+    filename: "velvet-son-teslimatlar.txt",
+  });
 }
 
 async function cmdVeriDurumu(it, user, ctx) {
@@ -907,13 +965,15 @@ async function cmdTeslimatInceleme(it, user, ctx) {
     SELECT d.id, m.full_name, d.company_name_snapshot, d.delivered_cartons, d.started_at, d.completed_at
     FROM dispatches d JOIN members m ON m.id=d.member_id
     WHERE d.verification IN ('needs_review','unknown')
-    ORDER BY d.received_at ASC LIMIT 20
+    ORDER BY d.received_at ASC LIMIT 99
   `).all()).results;
-  const desc = rows.map((r) => `• **#${r.id}** — ${r.full_name} → ${r.company_name_snapshot} (${r.delivered_cartons ?? "?"} koli) ${formatTrRange(r.started_at, r.completed_at)}`).join("\n");
-  return replyEmbed({
+  const blocks = rows.map((r) => `• **#${r.id}** — ${r.full_name} → ${r.company_name_snapshot} (${r.delivered_cartons ?? "?"} koli) ${formatTrRange(r.started_at, r.completed_at)}`);
+  return smartOutputResponse({
     title: `İnceleme Bekleyen Sevkiyatlar (${rows.length})`,
-    description: desc || "İnceleme bekleyen sevkiyat yok ✅",
     color: 0xf39c12,
+    blocks,
+    emptyText: "İnceleme bekleyen sevkiyat yok ✅",
+    filename: "velvet-inceleme.txt",
   });
 }
 
@@ -935,16 +995,23 @@ function parseTrClockInput(raw, fallbackTrDate) {
   return null;
 }
 
-export async function createManualDispatch(db, rest, member, actorDiscordId, params, curNow = new Date(), waitUntil = null) {
+export async function createManualDispatch(db, rest, member, actorDiscordId, params, curNow = new Date()) {
   const vq = String(params?.arac ?? "").replace(/\s*\(.*$/, "").trim();
   const vehicle = await db.prepare("SELECT * FROM vehicles WHERE active=1 AND (vehicle_code=? OR lower(display_name)=lower(?))").bind(vq, vq).first();
   if (!vehicle) return { ok: false, message: "Geçersiz veya pasif araç." };
 
   const hedef = String(params?.hedef ?? "").replace(/^🏢\s*/u, "").trim().replace(/\s+/g, " ");
   if (hedef.length < 1 || hedef.length > 80) return { ok: false, message: "Hedef firma/işletme adı geçersiz." };
-  const comp = /^\d+$/.test(hedef)
-    ? await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(hedef)).first()
-    : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?) AND status='active'").bind(hedef).first();
+
+  let comp = null;
+  if (/^\d+$/.test(hedef)) {
+    comp = await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(hedef)).first();
+  } else {
+    const activeComps = (await db.prepare("SELECT * FROM companies WHERE status='active'").all()).results;
+    const hFold = foldSearch(hedef);
+    comp = activeComps.find((c) => foldSearch(c.name) === hFold) ?? null;
+  }
+
   const dispatchType = comp ? "partner" : "free_market";
   const companyName = comp ? comp.name : hedef;
   if (!comp && hedef.length < 2) return { ok: false, message: "Serbest piyasa işletme adı en az 2 karakter olmalı." };
@@ -965,14 +1032,10 @@ export async function createManualDispatch(db, rest, member, actorDiscordId, par
   if (!endParsed.hasDate && endMs < startMs) endMs += 86400 * 1000;
   if (endMs < startMs) return { ok: false, message: "Bitiş zamanı başlangıçtan önce olamaz." };
 
-  const prevCounter = await getDriverCurrentCounter(db, member.id, member.counter_baseline);
   const warnings = [];
-  if (prevCounter < vehicle.min_deliveries) {
-    warnings.push(`Seviye uyumsuzluğu: mevcut sayaç (${prevCounter}), ${vehicle.display_name} için gereken ${vehicle.min_deliveries} teslimatın altında.`);
-  }
   if (dispatchType === "partner" && comp) {
     const activeOrd = await db.prepare("SELECT id FROM orders WHERE company_id=? AND status='active'").bind(comp.id).first();
-    if (!activeOrd) warnings.push(`${companyName} için Discord'da açılmış aktif sevkiyat yok (yine de /hesap defterine işlendi).`);
+    if (!activeOrd) warnings.push(`${companyName} için Discord'da açılmış aktif sipariş yok (yine de /hesap defterine işlendi).`);
   }
 
   const dispatchId = `manuel-${crypto.randomUUID()}`;
@@ -1005,8 +1068,6 @@ export async function createManualDispatch(db, rest, member, actorDiscordId, par
     canceled_count: 0,
     started_at: new Date(startMs).toISOString(),
     completed_at: new Date(endMs).toISOString(),
-    order_counter_start: null,
-    order_counter_end: null,
     verification: "approved",
     decided_by: "auto",
     decided_at: isoNow,
@@ -1015,28 +1076,21 @@ export async function createManualDispatch(db, rest, member, actorDiscordId, par
     warnings,
   };
 
-  const bg = (async () => {
-    const tasks = [];
-    if (dispatchType === "partner" && comp?.discord_channel_id && rest) {
-      tasks.push(
-        rest("POST", `/channels/${comp.discord_channel_id}/messages`, partnerChannelMessage(view))
-          .then((sent) => sent?.id ? db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent.id, id).run() : null)
-          .catch(() => {})
-      );
-    }
-    tasks.push(linkApprovedDispatchToOrder(db, rest, view, curNow).catch(() => {}));
-    const logChannel = await getSetting(db, "shipment_log_channel_id");
-    if (logChannel && rest) {
-      tasks.push(
-        rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: comp?.discord_channel_id }))
-          .then((msg) => msg?.id ? db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg.id, id).run() : null)
-          .catch(() => {})
-      );
-    }
-    await Promise.allSettled(tasks);
-  })();
-  if (waitUntil) waitUntil(bg);
-  else await bg;
+  if (dispatchType === "partner" && comp?.discord_channel_id && rest) {
+    try {
+      const sent = await rest("POST", `/channels/${comp.discord_channel_id}/messages`, partnerChannelMessage(view));
+      await db.prepare("UPDATE dispatches SET partner_message_id=? WHERE id=?").bind(sent?.id ?? null, id).run();
+    } catch { }
+  }
+  await linkApprovedDispatchToOrder(db, rest, view, curNow);
+
+  const logChannel = await getSetting(db, "shipment_log_channel_id");
+  if (logChannel && rest) {
+    try {
+      const msg = await rest("POST", `/channels/${logChannel}/messages`, shipmentMessage(view, { channelId: comp?.discord_channel_id }));
+      await db.prepare("UPDATE dispatches SET approval_message_id=? WHERE id=?").bind(msg?.id ?? null, id).run();
+    } catch { }
+  }
   return { ok: true, id, message: `✅ Bildirimin işlendi ve kayda geçti! (${companyName} • ${koli} koli)` };
 }
 
@@ -1052,7 +1106,7 @@ async function cmdManuelSevkiyat(it, user, ctx) {
     koli: opt(it, "koli"),
     baslangic_saati: opt(it, "baslangic_saati"),
     bitis_saati: opt(it, "bitis_saati"),
-  }, curNow, ctx.waitUntil);
+  }, curNow);
   return reply(res.message);
 }
 
