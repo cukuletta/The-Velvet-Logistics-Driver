@@ -122,6 +122,7 @@ CREATE TABLE IF NOT EXISTS dispatches (
 );
 CREATE INDEX IF NOT EXISTS idx_dispatches_member_time ON dispatches(member_id, completed_at);
 CREATE INDEX IF NOT EXISTS idx_dispatches_company_time ON dispatches(company_id, completed_at);
+CREATE INDEX IF NOT EXISTS idx_dispatches_ledger ON dispatches(company_id, payment_status, verification, status);
 CREATE TABLE IF NOT EXISTS dispatch_edits (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   dispatch_id_fk INTEGER NOT NULL REFERENCES dispatches(id),
