@@ -1,7 +1,9 @@
-// Canlı sevkiyat panosu, /siparis-* komutları, Chief Driver yetkisi, firma kanalı buton paneli ve /hesap defteri.
+// Canlı sevkiyat panosu, /siparis-* komutları, Chief Driver yetkisi, firma kanalı buton paneli ve /hesap (99 firma sayfalı).
 const TR_OFFSET_MS = 3 * 3600 * 1000;
+const LEDGER_PAGE_SIZE = 20;
 const pad2 = (n) => String(n).padStart(2, "0");
 const toTr = (isoOrDate) => new Date((isoOrDate instanceof Date ? isoOrDate.getTime() : Date.parse(isoOrDate)) + TR_OFFSET_MS);
+const foldSearch = (s) => String(s ?? "").trim().toLocaleLowerCase("tr").replace(/ı/g, "i");
 
 function fmtTrDateTime(iso) {
   if (!iso) return "-";
@@ -93,11 +95,21 @@ async function audit(db, now, actor, action, target, details) {
     .bind(now.toISOString(), String(actor), action, target ?? null, details ? JSON.stringify(details) : null).run();
 }
 
+async function resolveCompany(db, query, allowArchived = true) {
+  const q = String(query ?? "").trim();
+  if (!q) return null;
+  const cond = allowArchived ? "1=1" : "status!='archived'";
+  if (/^\d+$/.test(q)) return db.prepare(`SELECT * FROM companies WHERE id=? AND ${cond}`).bind(Number(q)).first();
+  const qFold = foldSearch(q);
+  const rows = (await db.prepare(`SELECT * FROM companies WHERE ${cond}`).all()).results;
+  return rows.find((c) => foldSearch(c.name) === qFold || c.code === qFold) ?? null;
+}
+
 export function calcOrderFinancials(cartons, commType, commVal) {
   const c = Math.max(0, Number(cartons) || 0);
   const v = Math.max(0, Number(commVal) || 0);
   const baseTotal = c * 500;
-  const totalFee = commType === "per_carton" ? Math.round(c * v) : Math.round(baseTotal * (v / 100));
+  const totalFee = commType === "per_carton" ? Math.round(c * v) : Math.round((baseTotal * v) / 100);
   const commLabel = commType === "per_carton" ? `$${v} / koli` : `%${v} ($500 üzerinden)`;
   return { baseTotal, totalFee, commLabel };
 }
@@ -113,8 +125,8 @@ export async function renderLiveBoardPayload(db) {
 
   return {
     embeds: [{
-      title: "The Velvet Logistics — Canlı Sevkiyat Panosu",
-      description: `${lines}\n\nTeslimat yapmak için aşağıdaki **Teslimat Bildir** butonunu veya ELD programını kullanabilirsiniz.`,
+      title: "Velvet Logistics — Canlı Sevkiyat Panosu",
+      description: `${lines}\n\nTeslimat yapmak için aşağıdaki **Teslimat Bildir** butonunu veya ELD tabletini kullanabilirsiniz.`,
       color: active.length ? 0x2ecc71 : 0x64748b,
     }],
     components: [{
@@ -272,16 +284,12 @@ async function cmdSiparisAc(it, user, ctx) {
   if (!isOp) {
     if (!chanComp) return reply("Bu komutu yalnızca kendi iş ortağı kanalının içinden veya yetkili rolden kullanabilirsin.");
     if (q) {
-      const picked = /^\d+$/.test(q)
-        ? await db.prepare("SELECT * FROM companies WHERE id=? AND status!='archived'").bind(Number(q)).first()
-        : await db.prepare("SELECT * FROM companies WHERE status!='archived' AND lower(name)=lower(?)").bind(q).first();
+      const picked = await resolveCompany(db, q, false);
       if (!picked || picked.id !== chanComp.id) return reply(`Bu kanaldan yalnızca **${chanComp.name}** adına sipariş açabilirsin.`);
     }
     comp = chanComp;
   } else if (q) {
-    comp = /^\d+$/.test(q)
-      ? await db.prepare("SELECT * FROM companies WHERE id=? AND status!='archived'").bind(Number(q)).first()
-      : await db.prepare("SELECT * FROM companies WHERE status!='archived' AND lower(name)=lower(?)").bind(q).first();
+    comp = await resolveCompany(db, q, false);
   } else {
     comp = chanComp;
   }
@@ -298,27 +306,27 @@ async function cmdSiparisAc(it, user, ctx) {
   return reply(res.message);
 }
 
+async function findActiveOrder(db, query) {
+  const q = String(query ?? "").trim();
+  if (!q) return null;
+  if (/^\d+$/.test(q)) return db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first();
+  const qFold = foldSearch(q);
+  const rows = (await db.prepare("SELECT * FROM orders WHERE status='active'").all()).results;
+  return rows.find((o) => foldSearch(o.company_name_snapshot) === qFold) ?? null;
+}
+
 async function cmdSiparisKapat(it, user, ctx) {
   const { db, rest, now, waitUntil } = ctx;
   if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
-
-  const q = String(opt(it, "siparis") ?? "").trim();
-  const order = /^\d+$/.test(q)
-    ? await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first()
-    : await db.prepare("SELECT * FROM orders WHERE status='active' AND lower(company_name_snapshot)=lower(?)").bind(q).first();
+  const order = await findActiveOrder(db, opt(it, "siparis"));
   if (!order) return reply("Aktif sipariş bulunamadı.");
-
-  const msg = await closeCompanyOrder(db, rest, order, user.id, now(), waitUntil);
-  return reply(msg);
+  return reply(await closeCompanyOrder(db, rest, order, user.id, now(), waitUntil));
 }
 
 async function cmdSiparisIptal(it, user, ctx) {
   const { db, rest, now, waitUntil } = ctx;
   if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
-  const q = String(opt(it, "siparis") ?? "").trim();
-  const order = /^\d+$/.test(q)
-    ? await db.prepare("SELECT * FROM orders WHERE id=? AND status='active'").bind(Number(q)).first()
-    : await db.prepare("SELECT * FROM orders WHERE status='active' AND lower(company_name_snapshot)=lower(?)").bind(q).first();
+  const order = await findActiveOrder(db, opt(it, "siparis"));
   if (!order) return reply("Aktif sipariş bulunamadı.");
 
   const curNow = now();
@@ -336,9 +344,9 @@ async function cmdSiparisIptal(it, user, ctx) {
 async function cmdSiparisler(it, user, ctx) {
   const { db } = ctx;
   if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
-  const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY id DESC").all()).results;
+  const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY id DESC LIMIT 99").all()).results;
   const activeText = active.length
-    ? active.map((o) => `🟢 **${o.company_name_snapshot}** — ${o.delivered_cartons}/${o.requested_cartons ?? "?"} koli`).join("\n")
+    ? active.map((o) => `🟢 **${o.company_name_snapshot}** — ${o.delivered_cartons}/${o.requested_cartons ?? "?"} koli`).join("\n").slice(0, 3800)
     : "Açık sipariş yok.";
   return replyEmbed({
     title: `Aktif Siparişler (${active.length})`,
@@ -399,9 +407,7 @@ async function cmdSiparisPaneli(it, user, ctx) {
   const curNow = now();
 
   if (q) {
-    const comp = /^\d+$/.test(q)
-      ? await db.prepare("SELECT * FROM companies WHERE id=? AND status='active'").bind(Number(q)).first()
-      : await db.prepare("SELECT * FROM companies WHERE status='active' AND lower(name)=lower(?)").bind(q).first();
+    const comp = await resolveCompany(db, q, false);
     if (!comp || !comp.discord_channel_id) return reply("Aktif firma veya bağlı kanalı bulunamadı.");
     const runOne = installPartnerPanel(db, rest, guildId, comp, curNow).catch(() => {});
     if (waitUntil) waitUntil(runOne);
@@ -409,7 +415,7 @@ async function cmdSiparisPaneli(it, user, ctx) {
     return reply(`**${comp.name}** (<#${comp.discord_channel_id}>) kanalına sipariş paneli kuruldu ve kanal başlığına bağlantı eklendi ✅`);
   }
 
-  const all = (await db.prepare("SELECT * FROM companies WHERE status='active' AND discord_channel_id IS NOT NULL ORDER BY name ASC").all()).results;
+  const all = (await db.prepare("SELECT * FROM companies WHERE status='active' AND discord_channel_id IS NOT NULL ORDER BY name ASC LIMIT 99").all()).results;
   const pending = [];
   for (const c of all) {
     const has = await getSetting(db, `partner_panel_msg:${c.id}`);
@@ -445,13 +451,15 @@ export async function handlePartnerButton(it, user, ctx, action, id) {
   if (action === "status") {
     const active = await db.prepare("SELECT * FROM orders WHERE company_id=? AND status='active' ORDER BY id DESC LIMIT 1").bind(comp.id).first();
     const unpaid = await db.prepare(`
-      SELECT COALESCE(SUM(delivered_cartons), 0) AS cartons
+      SELECT COALESCE(SUM(delivered_cartons), 0) AS cartons,
+             SUM(CASE WHEN delivered_cartons IS NULL THEN 1 ELSE 0 END) AS null_cnt
       FROM dispatches
       WHERE company_id=? AND dispatch_type='partner' AND status='completed' AND verification='approved' AND payment_status='unpaid'
     `).bind(comp.id).first();
 
     const unpaidCartons = unpaid?.cartons ?? 0;
     const { totalFee, commLabel } = calcOrderFinancials(unpaidCartons, comp.commission_type, comp.commission_value);
+    const nullNote = (unpaid?.null_cnt ?? 0) > 0 ? `\n⚠️ *(${unpaid.null_cnt} kayıtta koli miktarı eksik görünüyor)*` : "";
 
     const activeLine = active
       ? `🟢 **Açık Sipariş Var:** ${active.requested_cartons ? `${active.delivered_cartons} / ${active.requested_cartons} koli (Temsili)` : `${active.delivered_cartons} koli teslim edildi`}\nBaşlangıç: ${fmtTrDateTime(active.started_at)}`
@@ -465,7 +473,7 @@ export async function handlePartnerButton(it, user, ctx, action, id) {
           color: active ? 0x2ecc71 : 0x64748b,
           fields: [
             { name: "Aktif Sipariş", value: activeLine },
-            { name: "Ödenmemiş Dönem Toplamı", value: `**${unpaidCartons} koli** • Ödenecek Komisyon: **$${totalFee.toLocaleString("en-US")}** *(${commLabel})*` },
+            { name: "Ödenmemiş Dönem Toplamı", value: `**${unpaidCartons} koli** • Ödenecek Komisyon: **$${totalFee.toLocaleString("en-US")}** *(${commLabel})*${nullNote}` },
           ],
         }],
         flags: 64,
@@ -500,8 +508,7 @@ export async function handlePartnerButton(it, user, ctx, action, id) {
   if (action === "close") {
     const order = await db.prepare("SELECT * FROM orders WHERE company_id=? AND status='active' ORDER BY id DESC LIMIT 1").bind(comp.id).first();
     if (!order) return reply("Şu an kapatılacak açık bir sipariş yok.");
-    const msg = await closeCompanyOrder(db, rest, order, user.id, now(), waitUntil);
-    return reply(msg);
+    return reply(await closeCompanyOrder(db, rest, order, user.id, now(), waitUntil));
   }
 
   return reply("Bilinmeyen işlem.");
@@ -543,24 +550,37 @@ export async function handlePartnerModal(it, user, ctx) {
 // ---------------------------------------------------------------- Haftalık Tahsilat Defteri (/hesap & /hesap-kapat)
 function buildLedgerEmbed(comp, rows, paidBy = null, paidAt = null) {
   const cartons = rows.reduce((s, r) => s + (r.delivered_cartons ?? 0), 0);
+  const nullCount = rows.filter((r) => r.delivered_cartons === null || r.delivered_cartons === undefined).length;
   const { baseTotal, totalFee, commLabel } = calcOrderFinancials(cartons, comp.commission_type, comp.commission_value);
   const paid = Boolean(paidBy);
-  const lines = rows.slice(0, 12).map((r) => `• ${r.full_name}: **${r.delivered_cartons ?? 0} koli** (${fmtTrDateTime(r.completed_at ?? r.started_at)})`);
-  if (rows.length > 12) lines.push(`... ve ${rows.length - 12} kayıt daha`);
+
+  const visibleRows = rows.slice(0, 99);
+  let descLines = [];
+  let len = 0;
+  for (const r of visibleRows) {
+    const line = `• ${r.full_name}: **${r.delivered_cartons != null ? `${r.delivered_cartons} koli` : "Bilinmiyor"}** (${fmtTrDateTime(r.completed_at ?? r.started_at)})`;
+    if (len + line.length + 1 > 3400) break;
+    descLines.push(line);
+    len += line.length + 1;
+  }
+  if (rows.length > descLines.length) {
+    descLines.push(`... ve ${rows.length - descLines.length} kayıt daha (toplamda tümü dahil)`);
+  }
+  const nullWarn = nullCount > 0 ? `\n⚠️ **Uyarı:** ${nullCount} kayıtta koli miktarı eksik (0 sayıldı).` : "";
 
   return {
     embeds: [{
       title: `📒 Tahsilat Defteri — ${comp.name}`,
+      description: `${descLines.join("\n") || "-"}${nullWarn}`,
       color: paid ? 0x2ecc71 : 0xf1c40f,
       fields: [
         { name: "İşletme Sahibi", value: comp.owner_name || "Belirtilmedi", inline: true },
         { name: "Sözleşme Komisyonu", value: commLabel, inline: true },
         { name: "Toplam Koli", value: `**${cartons} koli** (${rows.length} tur)`, inline: true },
-        { name: "Teslimat Hacmi / Ödenecek Komisyon", value: `Teslimat tutarı: $${baseTotal.toLocaleString("en-US")}\n**Alınacak Komisyon: $${totalFee.toLocaleString("en-US")}**`, inline: false },
-        { name: "Kayıtlar", value: lines.join("\n") || "-" },
+        { name: "Teslimat Hacmi / Alınacak Komisyon", value: `Teslimat tutarı: $${baseTotal.toLocaleString("en-US")}\n**Ödenecek Komisyon: $${totalFee.toLocaleString("en-US")}**`, inline: false },
         { name: "Ödeme Durumu", value: paid ? `🟢 **ÖDEME ALINDI** (<@${paidBy}> • ${fmtTrDateTime(paidAt)})` : "🟡 **ÖDEME BEKLENİYOR**" },
       ],
-      footer: { text: "The Velvet Logistics • Haftalık Tahsilat Defteri" },
+      footer: { text: "The Velvet Logistics • Tahsilat Defteri" },
     }],
     components: paid ? [] : [{
       type: 1,
@@ -571,17 +591,20 @@ function buildLedgerEmbed(comp, rows, paidBy = null, paidAt = null) {
   };
 }
 
-async function buildLedgerSummaryPayload(db) {
+async function buildLedgerSummaryPayload(db, requestedPage = 0) {
   const summaries = (await db.prepare(`
     SELECT c.id, c.name, c.commission_type, c.commission_value,
-           COUNT(d.id) AS cnt, COALESCE(SUM(d.delivered_cartons), 0) AS cartons,
+           COUNT(d.id) AS cnt,
+           COALESCE(SUM(d.delivered_cartons), 0) AS cartons,
+           SUM(CASE WHEN d.delivered_cartons IS NULL THEN 1 ELSE 0 END) AS null_cnt,
            MAX(COALESCE(d.completed_at, d.started_at)) AS last_at
     FROM companies c
     JOIN dispatches d ON d.company_id = c.id
     WHERE d.dispatch_type='partner' AND d.status='completed' AND d.verification='approved' AND d.payment_status='unpaid'
     GROUP BY c.id
-    HAVING cartons > 0
+    HAVING cartons > 0 OR null_cnt > 0
     ORDER BY cartons DESC, c.name ASC
+    LIMIT 99
   `).all()).results;
 
   if (!summaries.length) {
@@ -595,32 +618,54 @@ async function buildLedgerSummaryPayload(db) {
 
   let grandTotal = 0;
   let grandCartons = 0;
-  const pickOptions = [];
-  const lines = summaries.map((s) => {
-    const { totalFee, commLabel } = calcOrderFinancials(s.cartons, s.commission_type, s.commission_value);
-    grandTotal += totalFee;
+  let totalNulls = 0;
+  for (const s of summaries) {
+    grandTotal += calcOrderFinancials(s.cartons, s.commission_type, s.commission_value).totalFee;
     grandCartons += s.cartons;
-    if (pickOptions.length < 25) {
-      pickOptions.push({
-        label: `${s.name} — ${s.cartons} koli ($${totalFee.toLocaleString("en-US")})`.slice(0, 100),
-        description: `${s.cnt} tur • ${commLabel}`.slice(0, 100),
-        value: String(s.id),
-      });
-    }
-    return `• **${s.name}**: **${s.cartons} koli** (${s.cnt} tur) → **$${totalFee.toLocaleString("en-US")}** *(${commLabel})* • Son: ${fmtTrDateTime(s.last_at)}`;
+    totalNulls += (s.null_cnt ?? 0);
+  }
+
+  const totalPages = Math.max(1, Math.ceil(summaries.length / LEDGER_PAGE_SIZE));
+  const page = Math.min(Math.max(0, Number(requestedPage) || 0), totalPages - 1);
+  const pageItems = summaries.slice(page * LEDGER_PAGE_SIZE, (page + 1) * LEDGER_PAGE_SIZE);
+
+  const pickOptions = [];
+  const lines = pageItems.map((s) => {
+    const { totalFee, commLabel } = calcOrderFinancials(s.cartons, s.commission_type, s.commission_value);
+    const warn = (s.null_cnt ?? 0) > 0 ? ` ⚠️(${s.null_cnt} eksik)` : "";
+    pickOptions.push({
+      label: `${s.name} — ${s.cartons} koli ($${totalFee.toLocaleString("en-US")})`.slice(0, 100),
+      description: `${s.cnt} tur • ${commLabel}`.slice(0, 100),
+      value: String(s.id),
+    });
+    return `• **${s.name}**: **${s.cartons} koli** (${s.cnt} tur) → **$${totalFee.toLocaleString("en-US")}** *(${commLabel})*${warn} • Son: ${fmtTrDateTime(s.last_at)}`;
   });
+
+  const components = [{
+    type: 1,
+    components: [{ type: 3, custom_id: "hesap:pick", placeholder: `Ödeme almak / detay görmek için firma seç${totalPages > 1 ? ` (${page + 1}/${totalPages})` : ""}...`, options: pickOptions }],
+  }];
+  if (totalPages > 1) {
+    components.push({
+      type: 1,
+      components: [
+        { type: 2, style: 2, label: "◀ Önceki", custom_id: `hesap:page:${page - 1}`, disabled: page <= 0 },
+        { type: 2, style: 2, label: "Sonraki ▶", custom_id: `hesap:page:${page + 1}`, disabled: page >= totalPages - 1 },
+      ],
+    });
+  }
+
+  const nullNote = totalNulls > 0 ? `\n⚠️ *Toplam ${totalNulls} kayıtta koli miktarı eksik görünüyor.*` : "";
+  const pageTitle = totalPages > 1 ? ` (Sayfa ${page + 1}/${totalPages})` : "";
 
   return {
     embeds: [{
-      title: "📒 Haftalık Tahsilat Defteri (Ödeme Bekleyenler)",
-      description: `${lines.join("\n").slice(0, 3500)}\n\n💰 **TOPLAM ALACAK: $${grandTotal.toLocaleString("en-US")} (${grandCartons} koli)**`,
+      title: `📒 Tahsilat Defteri — Ödeme Bekleyenler (${summaries.length} Firma)${pageTitle}`,
+      description: `${lines.join("\n").slice(0, 3400)}\n\n💰 **TOPLAM ALACAK (TÜM FİRMALAR): $${grandTotal.toLocaleString("en-US")} (${grandCartons} koli)**${nullNote}`,
       color: 0xf1c40f,
       footer: { text: "Ödeme almak için aşağıdan firmayı seçin." },
     }],
-    components: [{
-      type: 1,
-      components: [{ type: 3, custom_id: "hesap:pick", placeholder: "Ödeme almak / detay görmek için firma seç...", options: pickOptions }],
-    }],
+    components,
     flags: 0,
     allowed_mentions: { parse: [] },
   };
@@ -629,7 +674,7 @@ async function buildLedgerSummaryPayload(db) {
 async function cmdHesap(it, user, ctx) {
   const { db, env } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
-  return { type: 4, data: await buildLedgerSummaryPayload(db) };
+  return { type: 4, data: await buildLedgerSummaryPayload(db, 0) };
 }
 
 async function settleCompanyAccount(db, rest, comp, userId, channelId, at) {
@@ -688,10 +733,7 @@ async function settleCompanyAccount(db, rest, comp, userId, channelId, at) {
 async function cmdHesapKapat(it, user, ctx) {
   const { db, env, rest, now } = ctx;
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
-  const q = String(opt(it, "sirket") ?? "").trim();
-  const comp = /^\d+$/.test(q)
-    ? await db.prepare("SELECT * FROM companies WHERE id=?").bind(Number(q)).first()
-    : await db.prepare("SELECT * FROM companies WHERE lower(name)=lower(?)").bind(q).first();
+  const comp = await resolveCompany(db, opt(it, "sirket"), true);
   if (!comp) return reply("Firma bulunamadı.");
 
   const res = await settleCompanyAccount(db, rest, comp, user.id, it.channel_id, now());
@@ -727,7 +769,11 @@ export async function handleOrderButton(it, user, ctx, action, id) {
   if (!(await isApprover(db, env, user.id))) return reply("Bu işlem için yetkin yok.");
 
   if (action === "list") {
-    return { type: 4, data: await buildLedgerSummaryPayload(db) };
+    return { type: 4, data: await buildLedgerSummaryPayload(db, 0) };
+  }
+
+  if (action === "page") {
+    return { type: 7, data: await buildLedgerSummaryPayload(db, Number(id) || 0) };
   }
 
   if (action === "pick") {
