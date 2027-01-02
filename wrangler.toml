@@ -15,4 +15,7 @@ DISCORD_PUBLIC_KEY = "fec182a7945c34c835bb3a6f9569b6ad46384094bc4a83ea2c39f1bc6f
 ENABLE_TEST_PAGE = "0"
 LATEST_CLIENT_VERSION = "1.1.0"
 MIN_CLIENT_VERSION = "1.1.0"
+
+[triggers]
+crons = ["0 * * * *"]
 # Gizli değerler (DISCORD_BOT_TOKEN, SETUP_KEY) buraya YAZILMAZ; Cloudflare panelinden "Secret" olarak girilir.
