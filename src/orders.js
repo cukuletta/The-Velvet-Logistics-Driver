@@ -136,7 +136,7 @@ export async function renderLiveBoardPayload(db, now = new Date()) {
   let color = 0x64748b;
 
   if (!active.length) {
-    bodyText = "⚪ Discord üzerinden bildirilmiş aktif sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
+    bodyText = "Discord üzerinden bildirilmiş aktif sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
   } else {
     let hasDelayed = false;
     let hasUrgent = false;
@@ -148,39 +148,38 @@ export async function renderLiveBoardPayload(db, now = new Date()) {
       const waitTxt = hours < 1 ? "Yeni" : `${hours} sa`;
       const prio = Number(o.priority ?? 0);
 
-      let badge = `📦 [${waitTxt}]`;
+      let icon = "";
+      let statusNote = waitTxt;
       if (hours >= 20) {
-        badge = `🚨 [GECİKMİŞ • ${waitTxt}]`;
+        icon = "🚨 ";
+        statusNote = `${waitTxt} · Gecikmiş`;
         hasDelayed = true;
       } else if (hours >= 12 || prio >= 10) {
-        badge = `🔥 [ACİL • ${waitTxt}]`;
+        icon = "🔥 ";
+        statusNote = `${waitTxt} · Acil`;
         hasUrgent = true;
       } else if (prio >= 5) {
-        badge = `⭐ [ÖNCELİKLİ • ${waitTxt}]`;
+        icon = "⭐ ";
+        statusNote = `${waitTxt} · Öncelikli`;
         hasUrgent = true;
       }
 
       if (hours >= 18) delayedNames.push(o.company_name_snapshot);
       const prog = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli` : `${o.delivered_cartons} koli`;
-      return `${idx + 1}. ${badge} **${o.company_name_snapshot}** — **${prog}**`;
+      return `**${idx + 1}.** ${icon}**${o.company_name_snapshot}** — ${prog} *(${statusNote})*`;
     });
 
-    const first = formatted[0];
-    const restLines = formatted.slice(1);
-    bodyText = `🎯 **İLK HEDEF (ÖNCELİK #1):**\n${first}`;
-    if (restLines.length > 0) {
-      bodyText += `\n\n📋 **SIRADAKİ AÇIK SİPARİŞLER:**\n${restLines.join("\n")}`;
-    }
+    bodyText = `**Öncelik Sırası (1. sıradan başlayın):**\n\n${formatted.join("\n")}`;
     if (delayedNames.length > 0) {
-      bodyText += `\n\n⚠️ **GECİKME UYARISI:** ${delayedNames.length} sipariş 18+ saattir bekliyor (${delayedNames.slice(0, 5).join(", ")}) — **Lütfen önce 1. sıradan başlayın!**`;
+      bodyText += `\n\n⚠️ ${delayedNames.length} sipariş 18 saati aştı (${delayedNames.slice(0, 5).join(", ")}) — Önce 1. sıradan başlayın.`;
     }
     color = hasDelayed ? 0xe74c3c : hasUrgent ? 0xe67e22 : 0x2ecc71;
   }
 
   return {
     embeds: [{
-      title: "Velvet Logistics — Canlı Sevkiyat Panosu",
-      description: `${bodyText.slice(0, 3850)}\n\nTeslimat yapmak için aşağıdaki **Teslimat Bildir** butonunu veya ELD tabletini kullanabilirsiniz.`,
+      title: "The Velvet Logistics — Canlı Sevkiyat Panosu",
+      description: `${bodyText.slice(0, 3850)}\n\nTeslimat için **Teslimat Bildir** butonunu veya **ELD programını** kullanın.`,
       color,
     }],
     components: [{
