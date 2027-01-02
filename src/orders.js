@@ -1,4 +1,4 @@
-// Canlı sevkiyat panosu, /siparis-* komutları, Chief Driver yetkisi, firma kanalı buton paneli ve /hesap (99 firma sayfalı).
+// Canlı sevkiyat panosu (öncelik & gecikme uyarılı), /siparis-*, /siparis-oncelik, firma paneli ve /hesap.
 const TR_OFFSET_MS = 3 * 3600 * 1000;
 const LEDGER_PAGE_SIZE = 20;
 const pad2 = (n) => String(n).padStart(2, "0");
@@ -11,18 +11,32 @@ function fmtTrDateTime(iso) {
   return `${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
 }
 
+const PRIORITY_CHOICES = [
+  { name: "🔥 Acil / 1. Sıra", value: 10 },
+  { name: "⭐ Yüksek Öncelik", value: 5 },
+  { name: "Normal", value: 0 },
+];
+
 export const ORDER_COMMANDS = [
   {
     name: "siparis-ac", type: 1, description: "İş ortağı için aktif sipariş başlat (Canlı Panoya ekler)",
     options: [
       { type: 3, name: "sirket", description: "İş ortağı seç (kendi kanalında boş bırakılabilir)", required: false, autocomplete: true },
       { type: 4, name: "miktar", description: "Temsili sipariş koli sayısı (isteğe bağlı)", required: false },
+      { type: 4, name: "oncelik", description: "Sipariş önceliği (isteğe bağlı)", required: false, choices: PRIORITY_CHOICES },
       { type: 3, name: "isletme_sahibi", description: "İşletme sahibi adı (isteğe bağlı)", required: false },
       {
         type: 3, name: "komisyon_turu", description: "Komisyon türü (isteğe bağlı)", required: false,
         choices: [{ name: "Yüzde ($500 üzerinden %)", value: "percent" }, { name: "Koli Başı Sabit ($)", value: "per_carton" }],
       },
       { type: 10, name: "komisyon", description: "Komisyon değeri (isteğe bağlı)", required: false },
+    ],
+  },
+  {
+    name: "siparis-oncelik", type: 1, description: "(Yönetim / Chief Driver) Açık siparişin öncelik sırasını değiştir",
+    options: [
+      { type: 3, name: "siparis", description: "Önceliği değişecek aktif sipariş", required: true, autocomplete: true },
+      { type: 4, name: "oncelik", description: "Yeni öncelik seviyesi", required: true, choices: PRIORITY_CHOICES },
     ],
   },
   {
@@ -114,20 +128,60 @@ export function calcOrderFinancials(cartons, commType, commVal) {
   return { baseTotal, totalFee, commLabel };
 }
 
-export async function renderLiveBoardPayload(db) {
-  const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY id ASC").all()).results;
-  const lines = active.length
-    ? active.map((o) => {
-        const prog = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli` : `${o.delivered_cartons} koli`;
-        return `• **${o.company_name_snapshot}** — Teslim edilen: **${prog}**`;
-      }).join("\n")
-    : "Discord üzerinden bildirilmiş aktif sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
+export async function renderLiveBoardPayload(db, now = new Date()) {
+  const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY COALESCE(priority,0) DESC, started_at ASC, id ASC").all()).results;
+  const nowMs = now instanceof Date ? now.getTime() : Date.parse(now);
+
+  let bodyText = "";
+  let color = 0x64748b;
+
+  if (!active.length) {
+    bodyText = "⚪ Discord üzerinden bildirilmiş aktif sipariş yok. Oyunda anlaşmalı firma siparişi görüyorsanız onu seçebilir, yoksa **Serbest Piyasa** teslimat yapabilirsiniz.";
+  } else {
+    let hasDelayed = false;
+    let hasUrgent = false;
+    const delayedNames = [];
+
+    const formatted = active.map((o, idx) => {
+      const startedMs = Date.parse(o.started_at);
+      const hours = Number.isNaN(startedMs) ? 0 : Math.floor(Math.max(0, nowMs - startedMs) / 3600000);
+      const waitTxt = hours < 1 ? "Yeni" : `${hours} sa`;
+      const prio = Number(o.priority ?? 0);
+
+      let badge = `📦 [${waitTxt}]`;
+      if (hours >= 20) {
+        badge = `🚨 [GECİKMİŞ • ${waitTxt}]`;
+        hasDelayed = true;
+      } else if (hours >= 12 || prio >= 10) {
+        badge = `🔥 [ACİL • ${waitTxt}]`;
+        hasUrgent = true;
+      } else if (prio >= 5) {
+        badge = `⭐ [ÖNCELİKLİ • ${waitTxt}]`;
+        hasUrgent = true;
+      }
+
+      if (hours >= 18) delayedNames.push(o.company_name_snapshot);
+      const prog = o.requested_cartons ? `${o.delivered_cartons} / ${o.requested_cartons} koli` : `${o.delivered_cartons} koli`;
+      return `${idx + 1}. ${badge} **${o.company_name_snapshot}** — **${prog}**`;
+    });
+
+    const first = formatted[0];
+    const restLines = formatted.slice(1);
+    bodyText = `🎯 **İLK HEDEF (ÖNCELİK #1):**\n${first}`;
+    if (restLines.length > 0) {
+      bodyText += `\n\n📋 **SIRADAKİ AÇIK SİPARİŞLER:**\n${restLines.join("\n")}`;
+    }
+    if (delayedNames.length > 0) {
+      bodyText += `\n\n⚠️ **GECİKME UYARISI:** ${delayedNames.length} sipariş 18+ saattir bekliyor (${delayedNames.slice(0, 5).join(", ")}) — **Lütfen önce 1. sıradan başlayın!**`;
+    }
+    color = hasDelayed ? 0xe74c3c : hasUrgent ? 0xe67e22 : 0x2ecc71;
+  }
 
   return {
     embeds: [{
       title: "Velvet Logistics — Canlı Sevkiyat Panosu",
-      description: `${lines}\n\nTeslimat yapmak için aşağıdaki **Teslimat Bildir** butonunu veya ELD tabletini kullanabilirsiniz.`,
-      color: active.length ? 0x2ecc71 : 0x64748b,
+      description: `${bodyText.slice(0, 3850)}\n\nTeslimat yapmak için aşağıdaki **Teslimat Bildir** butonunu veya ELD tabletini kullanabilirsiniz.`,
+      color,
     }],
     components: [{
       type: 1,
@@ -145,7 +199,7 @@ export async function refreshLiveBoard(db, rest, now = new Date(), repostToBotto
   const chanId = await getSetting(db, "board_channel_id");
   if (!chanId) return null;
   const msgId = await getSetting(db, "board_message_id");
-  const payload = await renderLiveBoardPayload(db);
+  const payload = await renderLiveBoardPayload(db, now);
 
   if (msgId && !repostToBottom) {
     try {
@@ -184,15 +238,16 @@ async function openCompanyOrder(db, env, rest, comp, actorId, opts, curNow, guil
   if (miktar !== undefined && miktar !== null && (!Number.isInteger(miktar) || miktar < 1 || miktar > 1_000_000))
     return { ok: false, message: "Miktar 1 ile 1.000.000 arasında tam sayı olmalı." };
 
+  const priority = Number.isInteger(opts.priority) ? opts.priority : 0;
   const ownerName = opts.ownerName ?? comp.owner_name ?? null;
   const commType = opts.commType ?? comp.commission_type ?? "percent";
   const commVal = opts.commVal ?? comp.commission_value ?? 0;
   if (typeof commVal !== "number" || commVal < 0 || commVal > 1_000_000) return { ok: false, message: "Komisyon değeri geçersiz." };
 
   const ins = await db.prepare(`
-    INSERT INTO orders (company_id, company_name_snapshot, owner_name_snapshot, commission_type, commission_value, requested_cartons, delivered_cartons, discord_channel_id, status, payment_status, started_at, created_by)
-    VALUES (?,?,?,?,?,?,0,?,'active','pending',?,?)
-  `).bind(comp.id, comp.name, ownerName, commType, commVal, miktar ?? null, comp.discord_channel_id ?? null, curNow.toISOString(), String(actorId)).run();
+    INSERT INTO orders (company_id, company_name_snapshot, owner_name_snapshot, commission_type, commission_value, requested_cartons, priority, delivered_cartons, discord_channel_id, status, payment_status, started_at, created_by)
+    VALUES (?,?,?,?,?,?,?,0,?,'active','pending',?,?)
+  `).bind(comp.id, comp.name, ownerName, commType, commVal, miktar ?? null, priority, comp.discord_channel_id ?? null, curNow.toISOString(), String(actorId)).run();
   const orderId = ins.meta.last_row_id;
 
   const bg = (async () => {
@@ -214,9 +269,10 @@ async function openCompanyOrder(db, env, rest, comp, actorId, opts, curNow, guil
       } catch { }
       const mention = roleIds.length ? `${roleIds.map((id) => `<@&${id}>`).join(" ")} ` : "";
       const qtyNote = miktar ? ` (Hedef: ${miktar} koli)` : "";
+      const prioTag = priority >= 10 ? "🔥 [ACİL] " : priority >= 5 ? "⭐ [ÖNCELİKLİ] " : "";
       try {
         const pingMsg = await rest("POST", `/channels/${boardChan}/messages`, {
-          content: `${mention}🚚 **${comp.name}** için yeni aktif sipariş açıldı!${qtyNote}`,
+          content: `${mention}🚚 ${prioTag}**${comp.name}** için yeni aktif sipariş açıldı!${qtyNote}`,
           allowed_mentions: { roles: roleIds },
         });
         if (pingMsg?.id) {
@@ -239,7 +295,7 @@ async function openCompanyOrder(db, env, rest, comp, actorId, opts, curNow, guil
         } catch { }
       }
     }
-    await audit(db, curNow, actorId, "order_open", `order:${orderId}`, { company: comp.name, miktar });
+    await audit(db, curNow, actorId, "order_open", `order:${orderId}`, { company: comp.name, miktar, priority });
   })();
 
   if (waitUntil) waitUntil(bg);
@@ -297,6 +353,7 @@ async function cmdSiparisAc(it, user, ctx) {
 
   const res = await openCompanyOrder(db, env, rest, comp, user.id, {
     miktar: opt(it, "miktar"),
+    priority: isOp ? (opt(it, "oncelik") ?? 0) : 0,
     ownerName: isOp ? (String(opt(it, "isletme_sahibi") ?? comp.owner_name ?? "").trim() || null) : undefined,
     commType: isOp ? opt(it, "komisyon_turu") : undefined,
     commVal: isOp ? opt(it, "komisyon") : undefined,
@@ -313,6 +370,26 @@ async function findActiveOrder(db, query) {
   const qFold = foldSearch(q);
   const rows = (await db.prepare("SELECT * FROM orders WHERE status='active'").all()).results;
   return rows.find((o) => foldSearch(o.company_name_snapshot) === qFold) ?? null;
+}
+
+async function cmdSiparisOncelik(it, user, ctx) {
+  const { db, rest, now, waitUntil } = ctx;
+  if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
+  const order = await findActiveOrder(db, opt(it, "siparis"));
+  if (!order) return reply("Aktif sipariş bulunamadı.");
+
+  const priority = Number(opt(it, "oncelik") ?? 0);
+  const curNow = now();
+  await db.prepare("UPDATE orders SET priority=? WHERE id=?").bind(priority, order.id).run();
+  const bg = (async () => {
+    await refreshLiveBoard(db, rest, curNow);
+    await audit(db, curNow, user.id, "order_priority", `order:${order.id}`, { company: order.company_name_snapshot, priority });
+  })();
+  if (waitUntil) waitUntil(bg);
+  else await bg;
+
+  const label = priority >= 10 ? "🔥 Acil / 1. Sıra" : priority >= 5 ? "⭐ Yüksek Öncelik" : "Normal";
+  return reply(`**${order.company_name_snapshot}** sipariş önceliği **${label}** olarak güncellendi ve Canlı Pano yenilendi ✅`);
 }
 
 async function cmdSiparisKapat(it, user, ctx) {
@@ -342,17 +419,22 @@ async function cmdSiparisIptal(it, user, ctx) {
 }
 
 async function cmdSiparisler(it, user, ctx) {
-  const { db } = ctx;
+  const { db, now } = ctx;
   if (!(await isOperatorOrApprover(it, user, ctx))) return reply("Bu işlem için yetkin yok.");
-  const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY id DESC LIMIT 99").all()).results;
+  const active = (await db.prepare("SELECT * FROM orders WHERE status='active' ORDER BY COALESCE(priority,0) DESC, started_at ASC, id ASC LIMIT 99").all()).results;
+  const nowMs = now().getTime();
   const activeText = active.length
-    ? active.map((o) => `🟢 **${o.company_name_snapshot}** — ${o.delivered_cartons}/${o.requested_cartons ?? "?"} koli`).join("\n").slice(0, 3800)
+    ? active.map((o, i) => {
+        const hrs = Math.floor(Math.max(0, nowMs - Date.parse(o.started_at)) / 3600000);
+        const tag = hrs >= 20 ? "🚨 " : (hrs >= 12 || (o.priority ?? 0) >= 10) ? "🔥 " : (o.priority ?? 0) >= 5 ? "⭐ " : "🟢 ";
+        return `${i + 1}. ${tag}**${o.company_name_snapshot}** — ${o.delivered_cartons}/${o.requested_cartons ?? "?"} koli *(${hrs} sa)*`;
+      }).join("\n").slice(0, 3800)
     : "Açık sipariş yok.";
   return replyEmbed({
     title: `Aktif Siparişler (${active.length})`,
     description: activeText,
     color: 0x2ecc71,
-    footer: { text: "Tahsilat bekleyen tutarlar için /hesap komutunu kullan." },
+    footer: { text: "Öncelik değiştirmek için /siparis-oncelik • Alacaklar için /hesap" },
   });
 }
 
@@ -555,7 +637,7 @@ function buildLedgerEmbed(comp, rows, paidBy = null, paidAt = null) {
   const paid = Boolean(paidBy);
 
   const visibleRows = rows.slice(0, 99);
-  let descLines = [];
+  const descLines = [];
   let len = 0;
   for (const r of visibleRows) {
     const line = `• ${r.full_name}: **${r.delivered_cartons != null ? `${r.delivered_cartons} koli` : "Bilinmiyor"}** (${fmtTrDateTime(r.completed_at ?? r.started_at)})`;
@@ -753,6 +835,7 @@ async function cmdPanoYenile(it, user, ctx) {
 export async function handleOrderCommand(it, user, ctx) {
   switch (it.data?.name) {
     case "siparis-ac": return cmdSiparisAc(it, user, ctx);
+    case "siparis-oncelik": return cmdSiparisOncelik(it, user, ctx);
     case "siparis-kapat": return cmdSiparisKapat(it, user, ctx);
     case "siparis-iptal": return cmdSiparisIptal(it, user, ctx);
     case "siparisler": return cmdSiparisler(it, user, ctx);
