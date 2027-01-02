@@ -37,6 +37,12 @@ export const DISPATCH_COMMANDS = [
       { type: 4, name: "koli", description: "Teslim edilen toplam koli adedi", required: true },
       { type: 3, name: "baslangic_saati", description: "Örn: 21:02 veya 21.02", required: true },
       { type: 3, name: "bitis_saati", description: "Örn: 21:15 veya 21.15", required: true },
+  {
+    name: "pasifler", type: 1, description: "(Yönetim) 5+ gün sessiz kalanları ve son 14 günde kota altındaki şoförleri listele",
+    options: [
+      { type: 4, name: "sessiz_gun", description: "Kaç gündür hiç teslimat yapmayanlar? (varsayılan: 5)", required: false },
+      { type: 4, name: "donem_gun", description: "Koli barajı kaç günlük bakılsın? (varsayılan: 14)", required: false },
+      { type: 4, name: "min_koli", description: "Dönem içi minimum koli barajı (varsayılan: 1000)", required: false },
     ],
   },
 ];
@@ -888,6 +894,8 @@ async function cmdSoforDetay(it, user, ctx) {
   if (!m) return reply("Şoför bulunamadı.");
 
   const curNow = now();
+  const joinedMs = Date.parse(m.activated_at ?? m.created_at ?? curNow.toISOString());
+  const tenureDays = Number.isNaN(joinedMs) ? 0 : Math.max(0, Math.floor((curNow.getTime() - joinedMs) / 86400000));
   const t7 = new Date(curNow.getTime() - 7 * 86400 * 1000).toISOString();
   const t30 = new Date(curNow.getTime() - 30 * 86400 * 1000).toISOString();
 
@@ -918,7 +926,7 @@ async function cmdSoforDetay(it, user, ctx) {
     title: `Şoför Profili: ${m.full_name}`,
     color: 0x1abc9c,
     fields: [
-      { name: "Rütbe / Durum", value: `${m.rank_name ?? "Rütbesiz"} • ${m.status}`, inline: true },
+      { name: "Rütbe / Durum / Kıdem", value: `${m.rank_name ?? "Rütbesiz"} • ${m.status} • **${tenureDays} gün**`, inline: true },
       { name: "Toplam / Son 30 Gün / Son 7 Gün", value: `Toplam: ${agg?.tot_cnt ?? 0} tur (${agg?.tot_cartons ?? 0} koli)\n30 Gün: ${agg?.s30_cnt ?? 0} tur (${agg?.s30_cartons ?? 0} koli)\n7 Gün: ${agg?.s7_cnt ?? 0} tur (${agg?.s7_cartons ?? 0} koli)` },
       { name: "En Son Teslimat", value: lastText },
       { name: "Son Teslimatlar", value: hist.slice(0, 1000) },
@@ -999,6 +1007,84 @@ async function cmdTeslimatInceleme(it, user, ctx) {
     blocks,
     emptyText: "İnceleme bekleyen sevkiyat yok ✅",
     filename: "velvet-inceleme.txt",
+  });
+}
+
+async function cmdPasifler(it, user, ctx) {
+  const { db, env, now } = ctx;
+  if (!(await isApprover(db, env, user.id))) return reply("Bu komutu yalnızca şirket yöneticileri kullanabilir.");
+
+  const sessizGun = opt(it, "sessiz_gun") ?? 5;
+  const donemGun = opt(it, "donem_gun") ?? 14;
+  const minKoli = opt(it, "min_koli") ?? 1000;
+  if (!Number.isInteger(sessizGun) || sessizGun < 1 || sessizGun > 365) return reply("sessiz_gun 1-365 arası olmalı.");
+  if (!Number.isInteger(donemGun) || donemGun < 1 || donemGun > 365) return reply("donem_gun 1-365 arası olmalı.");
+  if (!Number.isInteger(minKoli) || minKoli < 1 || minKoli > 1_000_000) return reply("min_koli 1 ile 1.000.000 arası olmalı.");
+
+  const curNow = now();
+  const nowMs = curNow.getTime();
+  const windowStartIso = new Date(nowMs - donemGun * 86400000).toISOString();
+
+  const members = (await db.prepare(`
+    SELECT m.id, m.full_name, m.created_at, m.activated_at, r.name AS rank_name
+    FROM members m
+    LEFT JOIN ranks r ON r.id = m.rank_id
+    WHERE m.status != 'archived'
+    ORDER BY m.full_name ASC
+  `).all()).results;
+
+  const statsRows = (await db.prepare(`
+    SELECT member_id,
+           COALESCE(SUM(CASE WHEN COALESCE(completed_at, started_at) >= ? THEN delivered_cartons ELSE 0 END), 0) AS window_cartons,
+           MAX(COALESCE(completed_at, started_at)) AS last_at
+    FROM dispatches
+    WHERE status='completed' AND verification='approved'
+    GROUP BY member_id
+  `).bind(windowStartIso).all()).results;
+  const statMap = new Map(statsRows.map((s) => [s.member_id, s]));
+
+  const newDrivers = [];
+  const silentDrivers = [];
+  const lowDrivers = [];
+
+  for (const m of members) {
+    if (String(m.rank_name ?? "").toLowerCase() === "business partner") continue;
+    const st = statMap.get(m.id);
+    const windowCartons = st?.window_cartons ?? 0;
+    const lastMs = st?.last_at ? Date.parse(st.last_at) : NaN;
+    const daysSinceLast = Number.isNaN(lastMs) ? null : Math.max(0, Math.floor((nowMs - lastMs) / 86400000));
+    const joinedMs = Date.parse(m.activated_at ?? m.created_at ?? curNow.toISOString());
+    const tenureDays = Number.isNaN(joinedMs) ? 0 : Math.max(0, Math.floor((nowMs - joinedMs) / 86400000));
+
+    if (tenureDays < sessizGun) {
+      if (windowCartons < minKoli) {
+        newDrivers.push(`• **${m.full_name}** (${tenureDays} günlük) — ${windowCartons} koli`);
+      }
+      continue;
+    }
+
+    if (daysSinceLast === null || daysSinceLast >= sessizGun) {
+      const lastTxt = daysSinceLast === null ? "Hiç yok" : `${daysSinceLast} gün önce`;
+      silentDrivers.push(`• **${m.full_name}** (${tenureDays} günlük) — Son: **${lastTxt}** • ${donemGun}g: ${windowCartons} koli`);
+    } else if (windowCartons < minKoli) {
+      const lastTxt = daysSinceLast === 0 ? "Bugün" : `${daysSinceLast} gün önce`;
+      lowDrivers.push(`• **${m.full_name}** (${tenureDays} günlük) — **${windowCartons} / ${minKoli} koli** • Son: ${lastTxt}`);
+    }
+  }
+
+  const blocks = [];
+  if (silentDrivers.length) blocks.push(`🔴 **${sessizGun}+ Gündür Teslimat Yapmayanlar (${silentDrivers.length})**\n${silentDrivers.join("\n")}`);
+  if (lowDrivers.length) blocks.push(`🟡 **Son ${donemGun} Günde ${minKoli} Koli Altında Kalanlar (${lowDrivers.length})**\n${lowDrivers.join("\n")}`);
+  if (newDrivers.length) blocks.push(`🆕 **Yeni Kadro — İlk ${sessizGun} Gün Deneme (${newDrivers.length})**\n${newDrivers.join("\n")}`);
+
+  return smartOutputResponse({
+    title: `Pasif & Kota Altı Şoförler (${sessizGun}g sessiz • ${donemGun}g/${minKoli} koli)`,
+    color: silentDrivers.length ? 0xe74c3c : lowDrivers.length ? 0xf1c40f : 0x2ecc71,
+    footer: "Anlaşmalı iş ortakları + Serbest Piyasa toplamları dahildir.",
+    blocks,
+    emptyText: `Tüm kadro aktif ve son ${donemGun} günde ${minKoli}+ koli barajını geçmiş ✅`,
+    filename: "velvet-pasifler.txt",
+    sep: "\n\n",
   });
 }
 
@@ -1144,6 +1230,7 @@ export async function handleDispatchCommand(it, user, ctx) {
     case "veri-durumu": return cmdVeriDurumu(it, user, ctx);
     case "teslimat-inceleme": return cmdTeslimatInceleme(it, user, ctx);
     case "log": return cmdManuelSevkiyat(it, user, ctx);
+    case "pasifler": return cmdPasifler(it, user, ctx);
     default: return null;
   }
 }
