@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS orders (
   commission_type TEXT NOT NULL DEFAULT 'percent',
   commission_value REAL NOT NULL DEFAULT 0,
   requested_cartons INTEGER,
+  priority INTEGER NOT NULL DEFAULT 0,
   delivered_cartons INTEGER NOT NULL DEFAULT 0,
   discord_channel_id TEXT,
   summary_message_id TEXT,
@@ -136,7 +137,7 @@ CREATE TABLE IF NOT EXISTS dispatch_edits (
 
 INSERT OR IGNORE INTO ranks (name, position) VALUES
  ('Founder',1),('President',2),('Vice President',3),('Warehouse Manager',4),('Head Driver',5),
- ('Business Partner',6),('Chief Driver',7),('Driver',8),('GTA World Admin',9);
+ ('Business Partner',6),('Chief Driver',7),('Senior Driver',8),('Driver',9),('GTA World Admin',10);
 
 INSERT OR IGNORE INTO vehicles (vehicle_code, display_name, capacity_cartons, min_deliveries) VALUES
  ('imperial_ev', 'Imperial EV', 5, 0),
