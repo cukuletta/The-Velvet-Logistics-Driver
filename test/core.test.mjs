@@ -198,7 +198,7 @@ test("Canlı Pano öncelik sıralaması, 18+ saat gecikme uyarısı ve /siparis-
 
   const board1 = await renderLiveBoardPayload(c.db, NOW);
   const desc1 = board1.embeds[0].description;
-  assert.match(desc1, /İLK HEDEF \(ÖNCELİK #1\):\n1\. 🚨 \[GECİKMİŞ • 25 sa\] \*\*Vankhov\*\*/);
+  assert.match(desc1, /İLK HEDEF \(ÖNCELİK #1\):\*\*\n1\. 🚨 \[GECİKMİŞ • 25 sa\] \*\*Vankhov\*\*/);
   assert.match(desc1, /2\. 🔥 \[ACİL • 14 sa\] \*\*Torque Garage\*\*/);
   assert.match(desc1, /3\. 📦 \[2 sa\] \*\*Dope Studios\*\*/);
   assert.match(desc1, /GECİKME UYARISI:.*1 sipariş 18\+ saattir bekliyor \(Vankhov\)/);
@@ -208,12 +208,13 @@ test("Canlı Pano öncelik sıralaması, 18+ saat gecikme uyarısı ve /siparis-
   const pRes = await handleInteraction(cmd("siparis-oncelik", [{ name: "siparis", value: "Dope Studios" }, { name: "oncelik", value: 10 }], user(OWNER, "o")), c.ctx);
   assert.match(pRes.data.content, /Acil/);
   const board2 = await renderLiveBoardPayload(c.db, NOW);
-  assert.match(board2.embeds[0].description, /İLK HEDEF \(ÖNCELİK #1\):\n1\. 🔥 \[ACİL • 2 sa\] \*\*Dope Studios\*\*/);
+  assert.match(board2.embeds[0].description, /İLK HEDEF \(ÖNCELİK #1\):\*\*\n1\. 🔥 \[ACİL • 2 sa\] \*\*Dope Studios\*\*/);
 });
 
 test("/pasifler (5 gün sessiz + 14 gün 1000 koli altı + yeni kadro) ve /sofor kıdemi", async () => {
   const c = makeCtx();
   await handleInteraction(cmd("sirket-ekle", [{ name: "ad", value: "Torque Garage" }, { name: "kanal", value: "CH_T" }], user(OWNER, "o")), c.ctx);
+  const compId = c.db.raw.prepare("SELECT id FROM companies WHERE name='Torque Garage'").get().id;
 
   const d2ago = new Date(NOW.getTime() - 2 * 86400000).toISOString();
   const d20ago = new Date(NOW.getTime() - 20 * 86400000).toISOString();
@@ -221,15 +222,14 @@ test("/pasifler (5 gün sessiz + 14 gün 1000 koli altı + yeni kadro) ve /sofor
   const d1ago = new Date(NOW.getTime() - 1 * 86400000).toISOString();
 
   c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Yeni Ali','101','active',?,?)").run(d2ago, d2ago);
-  c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Sessiz Veli','102','active',?,?)").run(d20ago, d20ago);
-  c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Az Ayşe','103','active',?,?)").run(d20ago, d20ago);
-  c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Çalışkan Can','104','active',?,?)").run(d20ago, d20ago);
+  const mVeli = Number(c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Sessiz Veli','102','active',?,?)").run(d20ago, d20ago).lastInsertRowid);
+  const mAyse = Number(c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Az Ayşe','103','active',?,?)").run(d20ago, d20ago).lastInsertRowid);
+  const mCan = Number(c.db.raw.prepare("INSERT INTO members (full_name, discord_id, status, created_at, activated_at) VALUES ('Çalışkan Can','104','active',?,?)").run(d20ago, d20ago).lastInsertRowid);
 
-  // Sessiz Veli 7 gün önce 200 koli, Az Ayşe dün 600 koli, Çalışkan Can 500 partner + 600 serbest piyasa = 1100 koli
-  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p1',2,'phantom',1,'Torque Garage','partner',?,?,200,'completed','approved',?)").run(d7ago, d7ago, d7ago);
-  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p2',3,'phantom',1,'Torque Garage','partner',?,?,600,'completed','approved',?)").run(d1ago, d1ago, d1ago);
-  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p3',4,'phantom',1,'Torque Garage','partner',?,?,500,'completed','approved',?)").run(d1ago, d1ago, d1ago);
-  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p4',4,'phantom',NULL,'24/7 Market','free_market',?,?,600,'completed','approved',?)").run(d1ago, d1ago, d1ago);
+  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p1',?,'phantom',?,'Torque Garage','partner',?,?,200,'completed','approved',?)").run(mVeli, compId, d7ago, d7ago, d7ago);
+  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p2',?,'phantom',?,'Torque Garage','partner',?,?,600,'completed','approved',?)").run(mAyse, compId, d1ago, d1ago, d1ago);
+  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p3',?,'phantom',?,'Torque Garage','partner',?,?,500,'completed','approved',?)").run(mCan, compId, d1ago, d1ago, d1ago);
+  c.db.raw.prepare("INSERT INTO dispatches (dispatch_id, member_id, vehicle_code, company_id, company_name_snapshot, dispatch_type, started_at, completed_at, delivered_cartons, status, verification, received_at) VALUES ('p4',?,'phantom',NULL,'24/7 Market','free_market',?,?,600,'completed','approved',?)").run(mCan, d1ago, d1ago, d1ago);
 
   const pasif = await handleInteraction(cmd("pasifler", [], user(OWNER, "o")), c.ctx);
   const desc = pasif.data.embeds[0].description;
