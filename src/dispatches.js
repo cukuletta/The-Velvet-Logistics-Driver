@@ -37,6 +37,8 @@ export const DISPATCH_COMMANDS = [
       { type: 4, name: "koli", description: "Teslim edilen toplam koli adedi", required: true },
       { type: 3, name: "baslangic_saati", description: "Örn: 21:02 veya 21.02", required: true },
       { type: 3, name: "bitis_saati", description: "Örn: 21:15 veya 21.15", required: true },
+    ],
+  },
   {
     name: "pasifler", type: 1, description: "(Yönetim) 5+ gün sessiz kalanları ve son 14 günde kota altındaki şoförleri listele",
     options: [
