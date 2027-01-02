@@ -197,18 +197,18 @@ test("Canlı Pano öncelik sıralaması, 18+ saat gecikme uyarısı ve /siparis-
   c.db.raw.prepare("INSERT INTO orders (company_id, company_name_snapshot, requested_cartons, priority, delivered_cartons, status, payment_status, started_at, created_by) VALUES (3,'Dope Studios',500,0,0,'active','pending',?,?)").run(t2, OWNER);
 
   const board1 = await renderLiveBoardPayload(c.db, NOW);
+  assert.equal(board1.embeds[0].title, "The Velvet Logistics — Canlı Sevkiyat Panosu");
   const desc1 = board1.embeds[0].description;
-  assert.match(desc1, /İLK HEDEF \(ÖNCELİK #1\):\*\*\n1\. 🚨 \[GECİKMİŞ • 25 sa\] \*\*Vankhov\*\*/);
-  assert.match(desc1, /2\. 🔥 \[ACİL • 14 sa\] \*\*Torque Garage\*\*/);
-  assert.match(desc1, /3\. 📦 \[2 sa\] \*\*Dope Studios\*\*/);
-  assert.match(desc1, /GECİKME UYARISI:.*1 sipariş 18\+ saattir bekliyor \(Vankhov\)/);
+  assert.match(desc1, /\*\*1\.\*\* 🚨 \*\*Vankhov\*\* — 0 \/ 500 koli \*\(25 sa · Gecikmiş\)\*/);
+  assert.match(desc1, /\*\*2\.\*\* 🔥 \*\*Torque Garage\*\* — 0 \/ 500 koli \*\(14 sa · Acil\)\*/);
+  assert.match(desc1, /\*\*3\.\*\* \*\*Dope Studios\*\* — 0 \/ 500 koli \*\(2 sa\)\*/);
+  assert.match(desc1, /1 sipariş 18 saati aştı \(Vankhov\)/);
   assert.equal(board1.embeds[0].color, 0xe74c3c);
 
-  // /siparis-oncelik ile Dope Studios'u 1. sıraya al
   const pRes = await handleInteraction(cmd("siparis-oncelik", [{ name: "siparis", value: "Dope Studios" }, { name: "oncelik", value: 10 }], user(OWNER, "o")), c.ctx);
   assert.match(pRes.data.content, /Acil/);
   const board2 = await renderLiveBoardPayload(c.db, NOW);
-  assert.match(board2.embeds[0].description, /İLK HEDEF \(ÖNCELİK #1\):\*\*\n1\. 🔥 \[ACİL • 2 sa\] \*\*Dope Studios\*\*/);
+  assert.match(board2.embeds[0].description, /\*\*1\.\*\* 🔥 \*\*Dope Studios\*\* — 0 \/ 500 koli \*\(2 sa · Acil\)\*/);
 });
 
 test("/pasifler (5 gün sessiz + 14 gün 1000 koli altı + yeni kadro) ve /sofor kıdemi", async () => {
