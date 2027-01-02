@@ -3,6 +3,7 @@ import { verifySignature, discordRest } from "./discord.js";
 import { COMMANDS, handleInteraction, startRegistration, registrationStatus } from "./core.js";
 import { deviceConfig, deviceStats, submitDispatch } from "./dispatches.js";
 import { TEST_PAGE } from "./testpage.js";
+import { refreshLiveBoard } from "./orders.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: JSON_HEADERS });
@@ -83,5 +84,8 @@ export default {
   async fetch(request, env, execCtx) {
     try { return await route(request, env, { waitUntil: (p) => execCtx.waitUntil(p) }); }
     catch (e) { console.error(e); return json({ error: "Sunucu hatası." }, 500); }
+  },
+  async scheduled(event, env, execCtx) {
+    execCtx.waitUntil(refreshLiveBoard(env.DB, discordRest(env), new Date()));
   },
 };
